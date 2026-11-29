@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from game_core.match_contract import (
     MatchSimulationInput,
@@ -98,6 +99,78 @@ class GameRulesTests(_TeamsFixture):
             plain = self.simulator.simulate(match_input)
             self.assertGreaterEqual(plain.last_inning, 9)
         self.assertGreater(called, 0)
+
+    def test_mercy_ends_in_the_middle_of_the_bottom_half(self):
+        """後攻が裏の攻撃中に規定の点差に達したら、そのプレーで終わる（以降の打席・暴投・盗塁はない）。"""
+        thresholds = dict(RULES.mercy)
+        ended_early = in_play = 0
+        for number in range(200):
+            # 後攻が強い学校（先攻は弱い学校）
+            match_input = self._input(number, 2, 0)
+            result = self.simulator.simulate(match_input, rules=RULES)
+            validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
+            last = result.events[-1]
+            if result.last_inning >= 9 or last.half != "bottom":
+                continue
+            margin_rule = min(m for i, m in thresholds.items() if result.last_inning >= i)
+            # 最後の出来事の前は規定の点差に届いておらず、最後の出来事で届いた
+            home = sum(e.runs_scored for e in result.events if e.half == "bottom")
+            away = sum(e.runs_scored for e in result.events if e.half == "top")
+            self.assertGreaterEqual(home - away, margin_rule)
+            before = home - last.runs_scored - away
+            if before < margin_rule:
+                in_play += 1
+                # その裏のアウトは3つに届いていない（攻撃の途中で終わった）
+                outs = sum(e.outs_on_play for e in result.events
+                           if e.inning == last.inning and e.half == "bottom")
+                ended_early += outs < 3
+        self.assertGreater(in_play, 0)
+        self.assertGreater(ended_early, 0)
+
+    def test_batting_mercy_skips_baserunning_after_the_last_hit(self):
+        # 4回裏までと5回表は三者凡退。5回裏、9本塁打と三塁打のあと適時打で10点差に達する。
+        match_input = self._input(0, 2, 0)
+        outcomes = ["strikeout"] * 27 + ["home_run"] * 9 + ["triple", "single"]
+        with (
+            patch.object(self.simulator, "_choose_tactic", return_value=None),
+            patch.object(self.simulator, "_weighted_choice", side_effect=outcomes),
+            patch.object(self.simulator, "_field_ball", side_effect=lambda event_type, **_: (event_type, None)),
+            patch.object(self.simulator, "_wild_pitch_or_passed_ball", return_value=None) as advance,
+            patch.object(self.simulator, "_attempt_steal", return_value=None) as steal,
+        ):
+            result = self.simulator.simulate(match_input, rules=RULES)
+
+        validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
+        self.assertEqual((0, 10, 5, "bottom"),
+                         (result.team1_score, result.team2_score, result.last_inning, result.ending_half))
+        self.assertEqual(len(outcomes), len(result.events))
+        last = result.events[-1]
+        self.assertEqual(("single", 1), (last.event_type, last.runs_scored))
+        self.assertNotIn("advance", dict(last.metadata))
+        self.assertNotIn("steal", dict(last.metadata))
+        # 三者凡退の半回は各2打席、5回裏は決着前の10打席だけ走塁を判定する。
+        self.assertEqual(28, advance.call_count)
+        self.assertEqual(28, steal.call_count)
+
+
+    def test_mercy_reached_on_a_wild_pitch_or_passed_ball_ends_there(self):
+        # この種の試合 211（捕逸）・298（暴投）は、裏の暴投・捕逸の得点で規定の点差に届いて終わる
+        for number in (211, 298):
+            match_input = self._input(number, 2, 0)
+            result = self.simulator.simulate(match_input, rules=RULES)
+            validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
+            last = result.events[-1]
+            metadata = dict(last.metadata)
+            self.assertEqual("bottom", last.half)
+            self.assertIn("advance", metadata)
+            self.assertNotIn("steal", metadata)
+            home = sum(e.runs_scored for e in result.events if e.half == "bottom")
+            away = sum(e.runs_scored for e in result.events if e.half == "top")
+            margin_rule = min(m for i, m in dict(RULES.mercy).items() if result.last_inning >= i)
+            # 打席の得点では届かず、暴投・捕逸の1点で届いた
+            self.assertEqual(margin_rule, home - away)
+            self.assertLess(sum(e.outs_on_play for e in result.events
+                                if e.inning == last.inning and e.half == "bottom"), 3)
 
 
 class RulesForMatchTests(unittest.TestCase):
