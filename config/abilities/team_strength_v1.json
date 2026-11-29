@@ -1,6 +1,6 @@
 {
   "config_id": "team_strength_v1",
-  "revision": 6,
+  "revision": 7,
   "status": "tuned_to_match_run_values",
   "notes_ja": "学校能力は選手能力から導出する。打撃・投手の重みは打席の得点価値の変化に合わせる。走塁と守備は進塁・盗塁・打球処理・送球への効きも見て配分し、起用は打撃・守備・走塁の差が試合に出る大きさに合わせる。打順の役割は選手の持ち味を反映する。",
   "source_contract": {
@@ -11,11 +11,11 @@
   },
   "batting": {
     "lineup_weights": {
-      "contact": 0.337,
-      "power": 0.191,
-      "plate_discipline": 0.078,
-      "strikeout_resistance": 0.187,
-      "speed": 0.057,
+      "contact": 0.339,
+      "power": 0.169,
+      "plate_discipline": 0.071,
+      "strikeout_resistance": 0.213,
+      "speed": 0.058,
       "bench_depth": 0.15
     },
     "bench_depth": {
@@ -65,11 +65,11 @@
   },
   "pitching": {
     "pitcher_quality_weights": {
-      "velocity_component": 0.26,
-      "control": 0.06,
-      "stuff": 0.30,
-      "strikeout": 0.13,
-      "groundball": 0.1,
+      "velocity_component": 0.228,
+      "control": 0.129,
+      "stuff": 0.278,
+      "strikeout": 0.115,
+      "groundball": 0.100,
       "stamina": 0.1,
       "composure": 0.05
     },
@@ -120,11 +120,11 @@
       "defense": 0.6
     },
     "batting_order_weights": {
-      "contact": 0.385,
-      "power": 0.218,
-      "plate_discipline": 0.089,
-      "strikeout_resistance": 0.213,
-      "speed": 0.065,
+      "contact": 0.387,
+      "power": 0.193,
+      "plate_discipline": 0.081,
+      "strikeout_resistance": 0.243,
+      "speed": 0.066,
       "baserunning": 0.03
     },
     "role_batting_order": {

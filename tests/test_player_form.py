@@ -123,14 +123,14 @@ class CoachFormTests(unittest.TestCase):
         chosen = self.generator.select_starting_lineup(self.roster, order_style=BattingOrderStyle(50),
                                                        form_bonus=bonus)
         self.assertIn(hot.player_id, chosen.starter_ids)
-        # 能力差を小さくした同じ9人で、監督が「打てる順」を選ぶときの調子の効きを確かめる。
+        # 能力差を小さくした同じ9人で、既定の打順の型でも調子が打順に効くことを確かめる。
         nine = []
         for p in self.roster:
             if p.player_id in chosen.starter_ids:
                 value = 49 if p.player_id == hot.player_id else 50
                 nine.append(replace(p, contact=value, power=value, plate_discipline=value,
                                     strikeout_resistance=value, speed=value, baserunning=value))
-        style = BattingOrderStyle(25)
+        style = BattingOrderStyle(50)
         order = [p.player_id for p in self.generator._batting_order(nine, style)]
         hot_order = [p.player_id for p in self.generator._batting_order(nine, style, bonus)]
         self.assertLess(hot_order.index(hot.player_id), order.index(hot.player_id))

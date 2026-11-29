@@ -70,6 +70,7 @@
   学校画面と同じ計算式を試合用の編成に当てる。総合力が同点の試合と引分は件数を別に出す。
   ``--reference-abilities`` に比較元の設定フォルダ（``config/abilities``）を渡すと、
   同じ出場可能な選手・勝敗に対して現行と比較元の設定で編成し、その的中率を比べる。
+  比較用の編成は監督の打順の型、調子の加点、DH、実際の先発投手を指定せずに作る。
 - 表計算で開ける形（``balance_export.py``。出力先の既定は ``out/``。UTF-8（BOM付き））：
   ``--csv``（1行1指標の metrics.csv と、種・期間・コミット・config の revision・日時の conditions.csv）、
   ``--matches-csv``（1行1試合。``--matches-kinds``・``--matches-years`` で絞れる）、
@@ -2193,7 +2194,8 @@ def main(argv=None) -> int:
     parser.add_argument("--actual-tournaments", type=int, default=10,
                         help="実際の値に使う直近の夏の甲子園の大会の数（進める年数にそろえる）")
     parser.add_argument("--reference-abilities", type=Path, metavar="DIR",
-                        help="同じ選手・試合に対して勝敗の的中率を比べる設定フォルダ（比較元の config/abilities）")
+                        help="同じ選手・勝敗に対する設定の比較（比較元の config/abilities）。"
+                             "編成に監督の打順の型・調子の加点・DH・実際の先発投手は指定しない")
     parser.add_argument("--json", type=Path, help="結果をJSONで書く先（リポジトリの外に置く）")
     _csv_dir(parser, "--csv", "指標の CSV（metrics.csv・conditions.csv。--compare では compare.csv）を書く先")
     _csv_dir(parser, "--matches-csv", "試合ごとの一覧（matches_<種>.csv）を書く先")
