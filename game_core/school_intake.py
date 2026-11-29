@@ -649,12 +649,20 @@ class SchoolAwarePlayerAbilityGenerator:
             payload[ability_id] = drawn if player.primary_position == "P" else None
 
         aptitudes = dict(base.position_aptitude)
-        aptitudes[player.primary_position] = _clamp_round(
-            float(aptitudes[player.primary_position])
+        primary = player.primary_position
+        original_aptitude = aptitudes[primary]
+        aptitudes[primary] = _clamp_round(
+            float(original_aptitude)
             + float(per_talent["primary_position_aptitude"]) * talent.talent,
             60,
             100,
         )
+        rule = generation["position_aptitude"]
+        delta = aptitudes[primary] - original_aptitude
+        for position, ratio in rule["transfer"][primary].items():
+            aptitudes[position] = _clamp_round(
+                aptitudes[position] + ratio * delta, 1, aptitudes[primary] - rule["below_primary"],
+            )
         payload["position_aptitude"] = tuple(
             (position, aptitudes[position])
             for position, _ in base.position_aptitude

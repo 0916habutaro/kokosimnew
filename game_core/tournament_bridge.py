@@ -331,7 +331,7 @@ class AbilityMatchResolver:
         tactics = self._with_form(tactics, school_id, day, members, abilities)
         self.__dict__.setdefault("_tactics_on", {})[(competition_id, school_id)] = (day, tactics)
         key = (competition_id, team_seed, school_id, condition, tactics.selection_grade_bias,
-               tactics.batting_order, tactics.form_bonus, points)
+               tactics.batting_order, tactics.form_bonus, points, tuple(map(id, abilities)))
         cached = self._competition_teams.get(key)
         if cached is not None:
             return cached
@@ -393,11 +393,12 @@ class AbilityMatchResolver:
     def _player_ability(self, player, reference_year: int, team_seed: int):
         source = self.ability_generator.source
         day = self._match_day()
+        aptitude = source.aptitude_version(player.school_id) if hasattr(source, "aptitude_version") else 0
         if source is not None and day is not None and hasattr(source, "recovery"):
             # 能力は試合の日の名簿から（キーと同じ日。名簿の今日が試合の日と違っても、
             # 使い回した能力が続けて遊んだときとロードしたときで変わらない）。調子は入れない
             recovery = source.recovery(player, day)
-            key = (player, reference_year, team_seed, recovery)
+            key = (player, reference_year, team_seed, recovery, aptitude)
             snapshot = self._abilities.get(key)
             if snapshot is None:
                 snapshot = self.ability_generator.generate(
@@ -414,7 +415,7 @@ class AbilityMatchResolver:
             self._abilities[key] = snapshot
         return snapshot
 
-    def _record_games(self, competition_id: str, result) -> None:
+    def _record_games(self, competition_id: str, result, *, match_states=None) -> None:
         """公式戦に出た選手を名簿に記録する（毎月の成長で少し伸びる）。"""
         source = self.ability_generator.source
         if source is None or self.member_provider is None:
@@ -428,6 +429,10 @@ class AbilityMatchResolver:
             player_id for team in result.team_participation for player_id in team.fielding_player_ids
         }
         day = self._match_day()
+        positions = {}
+        for state in (match_states or {}).values():
+            for assignment in state.fielding_positions:
+                positions.setdefault(assignment.player_id, set()).add(assignment.defensive_position)
         pitched = {s.player_id: s.pitches for s in result.pitcher_stats if s.batters_faced > 0}
         exit_fatigue = {s.player_id: s.exit_fatigue for s in result.pitcher_stats if s.batters_faced > 0}
         log = getattr(self.season_state, "pitch_log", None) or {}
@@ -438,6 +443,8 @@ class AbilityMatchResolver:
             # 和集合とID単位の重複排除で、1試合につき最大1回。名簿の順序は維持する。
             appeared = list({p.player_id: p for p in members if p.player_id in played}.values())
             source.record_games(school_id, appeared)
+            if positions and day is not None:
+                source.grow_fielding_aptitude(appeared, positions, day=day)
             for player in appeared:
                 if player.player_id not in batting_or_pitching:
                     fielding_only_appearances.append((player, 0, 0, 0, 0))
@@ -770,10 +777,13 @@ class AbilityMatchResolver:
         declared_dh = any(t.team_strength.starting_lineup.designated_hitter_id is not None
                           for t in (team1_input, team2_input))
         verified = {}
+        source = getattr(getattr(self, "ability_generator", None), "source", None)
+        match_states = {} if hasattr(source, "grow_fielding_aptitude") else None
         result = self.simulator.simulate(
             match_input,
             rules=self.rules_for(competition_id, match_id),
             pitch_allowances=allowances,
+            **({"state_sink": match_states} if match_states is not None else {}),
             **({'pitch_history': history} if history else {}),
             **({'validated_history_sink': verified} if declared_dh else {}),
             **({"tactics": tactics} if any(t != CoachTactics() for t in tactics.values()) else {}),
@@ -787,7 +797,7 @@ class AbilityMatchResolver:
                 # 独自シミュレーターや検証後に差し替えられた結果は省略せず照合する。
                 dh_detail = validated_match_history(result, match_input, config_dir=self.simulator.config_dir)
         self._record_pitches(result, day)
-        self._record_games(competition_id, result)
+        self._record_games(competition_id, result, match_states=match_states)
         highlights = game_highlights(result.events)
         if self.detail_sink is not None:
             # 確定した開始配置・交代履歴・守備出場IDも結果からそのまま履歴へ渡す。

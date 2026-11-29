@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from game_core.injuries import Injury, injury_model
 from game_core.match_contract import BatterGameStats, MatchSimulationInput, PitcherGameStats
+from game_core.match_state import DefensiveAssignment
 from game_core.roster_book import RosterBook
 from game_core.roster_size import bench_score, select_bench
 from game_core.tournament_bridge import AbilityMatchResolver
@@ -34,7 +35,7 @@ def make_bridge(*, seed=7, year=2026, level='none', book=None):
     return book, bridge
 
 
-def short_game(bridge, *, year=2026, number=0, allowances=None, relief=False):
+def short_game(bridge, *, year=2026, number=0, allowances=None, relief=False, states=None):
     seed = bridge.ability_generator.source.career_seed
     cid = f'FAKE-EXPERIENCE-{year}'
     teams = [bridge.team_input(school_id=sid, reference_year=year, generation_seed=seed,
@@ -42,7 +43,7 @@ def short_game(bridge, *, year=2026, number=0, allowances=None, relief=False):
     first = teams[1].team_strength.pitching_staff.ace_player_id
     sim = _ScriptedSimulator({teams[1].school_id: ['home_run']}, [(first, 1)] if relief else [])
     inp = MatchSimulationInput(f'EXP-{year}-{number}', cid, year, seed, *teams)
-    return sim.simulate(inp, regulation_innings=1, pitch_allowances=allowances)
+    return sim.simulate(inp, regulation_innings=1, pitch_allowances=allowances, state_sink=states)
 
 
 def role_ids(result):
@@ -89,6 +90,27 @@ class CountingRandom(random.Random):
 
 
 class FieldingExperienceTests(unittest.TestCase):
+    def test_played_secondary_positions_grow_once_and_survive_a_round_trip(self):
+        book, bridge = make_bridge()
+        result, players = role_fixture(book)
+        player = players[2]  # 守備だけの出場
+        before = book.ability(player)
+        other = next(pos for pos in ("2B", "CF", "RF") if pos != player.primary_position
+                     and before.aptitude(pos) < before.aptitude(player.primary_position) - 5)
+        assignment = DefensiveAssignment(other, player.player_id)
+        states = {player.school_id: SimpleNamespace(fielding_positions=(assignment, assignment,
+                  DefensiveAssignment("P", player.player_id),
+                  DefensiveAssignment(player.primary_position, player.player_id)))}
+        bridge._record_games('FAKE-CUP', result, match_states=states)
+        after = book.ability(player)
+        self.assertEqual(before.aptitude(other) + 1, after.aptitude(other))
+        self.assertEqual(before.aptitude("P"), after.aptitude("P"))
+        self.assertEqual(before.aptitude(player.primary_position), after.aptitude(player.primary_position))
+        self.assertEqual(1, book.aptitude_version(player.school_id))
+        restored = pickle.loads(pickle.dumps(book))
+        restored.bind(TEAMS.__getitem__)
+        self.assertEqual(after.position_aptitude, restored.ability(player).position_aptitude)
+
     def test_role_union_counts_each_appeared_player_once_and_ignores_zero_stat_bench(self):
         book, bridge = make_bridge()
         result, players = role_fixture(book)
@@ -113,11 +135,13 @@ class FieldingExperienceTests(unittest.TestCase):
 
     def test_actual_short_game_records_fielding_only_players_without_counting_the_bench(self):
         book, bridge = make_bridge()
-        result = short_game(bridge)
+        states = {}
+        result = short_game(bridge, states=states)
         before = result.to_dict()
         batting, pitching, fielding = role_ids(result)
         self.assertTrue(fielding - batting - pitching)
-        bridge._record_games(result.competition_id, result)
+        self.assertEqual(fielding, {a.player_id for state in states.values() for a in state.fielding_positions})
+        bridge._record_games(result.competition_id, result, match_states=states)
         for sid in TEAMS:
             for player in book.roster(2026, sid).players:
                 self.assertEqual(int(player.player_id in batting | pitching | fielding), book.state(player).games)

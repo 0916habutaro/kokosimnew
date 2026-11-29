@@ -66,7 +66,8 @@ class SchoolAbilities:
         """学校の能力を計算し直すかの鍵：年度・名簿の成長の回数・部員と、``day`` の部員ごとの
         復帰の段階（怪我から戻った直後は日によって選手の能力が変わる。選手の能力と同じ値にする）。"""
         return (year, self._version(),
-                tuple((player.player_id, self._recovery(player, day)) for player in players))
+                tuple((player.player_id, self._recovery(player, day), self._aptitude_version(player))
+                      for player in players))
 
     def compute(self, members: dict, year: int, team_seed: int) -> None:
         """``members`` は学校ID → 部員（Player の並び）。
@@ -103,7 +104,7 @@ class SchoolAbilities:
             # 成長で能力が変わった。前の能力は捨てる
             self._player_cache = {}
             self._player_version = version
-        pkey = (player.player_id, year, self._recovery(player, day))
+        pkey = (player.player_id, year, self._recovery(player, day), self._aptitude_version(player))
         snapshot = self._player_cache.get(pkey)
         if snapshot is None:
             snapshot = (self._abilities.generate(player, year, team_seed, day=day) if day is not None
@@ -117,6 +118,10 @@ class SchoolAbilities:
         if source is None or not hasattr(source, "recovery"):
             return None
         return source.recovery(player, day)
+
+    def _aptitude_version(self, player):
+        source = self._abilities.source
+        return source.aptitude_version(player.school_id) if hasattr(source, "aptitude_version") else 0
 
     def values(self, team) -> dict:
         """学校の強さから画面の能力（打撃・投手・守備・走力…と総合）。"""

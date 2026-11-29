@@ -162,8 +162,9 @@ class _FixedFielder(accounting._ScriptedSimulator):
     def _field_ball(self, event_type, *, weights, batter, pitcher, profile, rng):
         if event_type not in ("single", "double", "triple", "field_out", "reached_on_error"):
             return event_type, None
-        player_id, skill, _, aptitude = profile.players[self.position]
-        return event_type, _Fielded(self.position, player_id, "ground", skill, aptitude, 0.0, self.arm_gap)
+        player_id, skill, _, aptitude, primary = profile.players[self.position]
+        return event_type, _Fielded(self.position, player_id, "ground", skill, aptitude, 0.0, self.arm_gap,
+                                    primary_position=primary)
 
     def _apply_event(self, **kwargs):
         self.__dict__.setdefault("seen_defense", []).append(kwargs["defense_strength"])

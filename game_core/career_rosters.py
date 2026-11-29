@@ -109,7 +109,8 @@ def advance_school_roster(
                                second_years=second)
     numbers = free_numbers((p.roster_no for p in continued), plan.count)
     positions = model.positions(career_seed, team.school_id, next_year, numbers,
-                                second_years=second)
+                                second_years=second,
+                                third_years=[p.primary_position for p in continued if p.academic_year == 3])
     newcomers: list[Player] = []
     # 同じ学校の中で同姓同名にならないように（残る部員と新入生どうし）
     taken = {p.display_name for p in continued}

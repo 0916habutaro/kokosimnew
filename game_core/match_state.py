@@ -197,7 +197,7 @@ class TeamMatchState:
     球数制限後の実際の投手との一致は保証しない。本番では先発確定後に初期化する。
     """
 
-    __slots__ = ("_school_id", "_registered", "_available", "_initial_lineup", "_data")
+    __slots__ = ("_school_id", "_registered", "_available", "_initial_lineup", "_data", "_fielding_positions")
 
     def __init__(self, starting_lineup: StartingLineup,
                  registered_player_ids: Iterable[str], *, actual_pitcher_id: str | None = None,
@@ -229,6 +229,7 @@ class TeamMatchState:
         )
         self._validate(data, actual_pitcher_id)
         self._data = data
+        self._fielding_positions: set[DefensiveAssignment] = set()
 
     @property
     def school_id(self) -> str:
@@ -280,8 +281,14 @@ class TeamMatchState:
     def fielding_player_ids(self) -> frozenset[str]:
         return self._data.fielding
 
+    @property
+    def fielding_positions(self) -> frozenset[DefensiveAssignment]:
+        """この試合で実際に守った選手と位置。"""
+        return frozenset(self._fielding_positions)
+
     def record_fielding_appearance(self) -> None:
-        """実際の守備開始時と交代時だけ呼ぶ。成長・怪我の計算は変更しない。"""
+        """実際の守備開始時と交代時だけ記録する。"""
+        self._fielding_positions.update(self.defensive_alignment)
         defenders = frozenset(a.player_id for a in self.defensive_alignment)
         if not defenders <= self.fielding_player_ids:
             self._data = replace(self._data, fielding=self.fielding_player_ids | defenders)

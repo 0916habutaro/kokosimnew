@@ -232,6 +232,17 @@ class MinimumAndPositionTests(unittest.TestCase):
             self.assertGreaterEqual(team.count("P"), 2, second)
             self.assertGreaterEqual(team.count("C"), 1, second)
 
+    def test_new_players_fill_defensive_gaps_without_reassigning_returners(self):
+        second = ["P", "C", "SS"]
+        third = ["C", "LF"]
+        positions = self.model.positions(7, "SCH-A", 2027, range(10, 21),
+                                         second_years=second, third_years=third)
+        all_positions = [*second, *third, *positions]
+        self.assertEqual(11, len(positions))
+        self.assertGreaterEqual([*second, *positions].count("P"), 2)
+        for key, count in self.model.config["position_coverage"].items():
+            self.assertGreaterEqual(all_positions.count(key), count)
+
     def test_minimum_is_not_used_when_not_asked(self):
         plans = [self.model.plan_freshmen(7, f"SCH-{n}", 2024, self.small, enforce_minimum=False)
                  for n in range(40)]

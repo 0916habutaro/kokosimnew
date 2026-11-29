@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 import json
@@ -292,10 +293,10 @@ class RosterSizeModel:
 
     def positions(
         self, seed: int, school_id: str, year: int, roster_nos: Sequence[int], *,
-        second_years: Sequence[str] = (), enforce_minimum: bool = True,
+        second_years: Sequence[str] = (), third_years: Sequence[str] = (), enforce_minimum: bool = True,
     ) -> list[str]:
-        """新入部員の守備位置（部員番号ごとの乱数）。新チームに投手・捕手が足りなければ、
-        番号の大きい新入部員から投手・捕手に替える。"""
+        """新入部員の守備位置（部員番号ごとの乱数）。投手・捕手の新チームの最低人数と、
+        全学年の守備位置の不足を、新入部員の振り替えで補う。"""
         shares = self.config["positions"]
         out = []
         for roster_no in roster_nos:
@@ -311,23 +312,33 @@ class RosterSizeModel:
             out.append(chosen)
         if enforce_minimum:
             minimum = self.config["minimum"]
-            floors = {"P": int(minimum["pitchers"]), "C": int(minimum["catchers"])}
+            young_floor = {"P": int(minimum["pitchers"]), "C": int(minimum["catchers"])}
+            coverage = self.config["position_coverage"]
+            young = Counter((*second_years, *out))
+            total = young + Counter(third_years)
 
-            def count(position):
-                return sum(p == position for p in (*second_years, *out))
-
-            for position in ("P", "C"):
-                short = floors[position] - count(position)
-                for index in reversed(range(len(out))):
-                    if short <= 0:
+            def fill(position, short, *, preserve_coverage):
+                for _ in range(short):
+                    index = max(
+                        (i for i, current in enumerate(out)
+                         if current != position and young[current] > young_floor.get(current, 0)
+                         and (not preserve_coverage or total[current] > coverage.get(current, 0))),
+                        key=lambda i: (total[out[i]] - coverage.get(out[i], 0), roster_nos[i]),
+                        default=None,
+                    )
+                    if index is None:
                         break
                     current = out[index]
-                    # 投手・捕手は最低人数を超えている分だけ振り替えてよい
-                    if current == position or (current in floors
-                                                and count(current) <= floors[current]):
-                        continue
                     out[index] = position
-                    short -= 1
+                    young[current] -= 1
+                    total[current] -= 1
+                    young[position] += 1
+                    total[position] += 1
+
+            for position, floor in young_floor.items():
+                fill(position, floor - young[position], preserve_coverage=False)
+            for position, floor in coverage.items():
+                fill(position, floor - total[position], preserve_coverage=True)
         return out
 
     # ---- 退部 ----
