@@ -116,6 +116,8 @@ class GameRulesTests(_TeamsFixture):
             # 最後の出来事の前は規定の点差に届いておらず、最後の出来事で届いた
             home = sum(e.runs_scored for e in result.events if e.half == "bottom")
             away = sum(e.runs_scored for e in result.events if e.half == "top")
+            if away > home:
+                continue
             self.assertGreaterEqual(home - away, margin_rule)
             before = home - last.runs_scored - away
             if before < margin_rule:

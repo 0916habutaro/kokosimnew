@@ -123,10 +123,16 @@ class CoachFormTests(unittest.TestCase):
         chosen = self.generator.select_starting_lineup(self.roster, order_style=BattingOrderStyle(50),
                                                        form_bonus=bonus)
         self.assertIn(hot.player_id, chosen.starter_ids)
-        # 同じ9人で比べても、調子の良い選手の打順が上がる
-        nine = [p for p in self.roster if p.player_id in chosen.starter_ids]
-        order = [p.player_id for p in self.generator._batting_order(nine, BattingOrderStyle(50))]
-        hot_order = [p.player_id for p in self.generator._batting_order(nine, BattingOrderStyle(50), bonus)]
+        # 能力差を小さくした同じ9人で、既定の打順の型でも調子が打順に効くことを確かめる。
+        nine = []
+        for p in self.roster:
+            if p.player_id in chosen.starter_ids:
+                value = 49 if p.player_id == hot.player_id else 50
+                nine.append(replace(p, contact=value, power=value, plate_discipline=value,
+                                    strikeout_resistance=value, speed=value, baserunning=value))
+        style = BattingOrderStyle(50)
+        order = [p.player_id for p in self.generator._batting_order(nine, style)]
+        hot_order = [p.player_id for p in self.generator._batting_order(nine, style, bonus)]
         self.assertLess(hot_order.index(hot.player_id), order.index(hot.player_id))
 
     def test_dh_choice_uses_the_same_form_bonus_as_the_lineup(self):
@@ -182,43 +188,29 @@ class MatchStartFormTests(unittest.TestCase):
         from game_core.match_simulator import MatchSimulator
 
         generator, sim = TeamStrengthGenerator(), MatchSimulator()
+        roster = make_roster_abilities(school_id='FAKE-A')
+        plain = generator.select_starting_lineup(roster)
+        regular = next(p for p in roster if p.player_id == plain.player_for_position('2B'))
+        hot = replace(regular, player_id='FAKE-HOT', contact=regular.contact - 6, power=regular.power - 6,
+                      plate_discipline=regular.plate_discipline - 6,
+                      strikeout_resistance=regular.strikeout_resistance - 6, speed=regular.speed - 6)
+        roster = (*[p for p in roster if p.player_id in plain.starter_ids], hot)
         opponent = replace(make_roster_abilities(school_id='FAKE-OPP')[0], throws='R')
-        checked = 0
-        for seed in range(2026100701, 2026100711):
-            roster = tuple(make_roster_abilities(school_id='FAKE-A', seed=seed))
-            plain_strength = generator.generate(roster)
-            plain = plain_strength.starting_lineup
-            by_id = {p.player_id: p for p in roster}
-            # 加点がなければ、試合直前の入れ替えが起きないチームだけで確かめる
-            # （左右の差のない入れ替えは、打撃の差だけで起きることがある。この変更とは別の話）
-            kept = sim._initial_state(TeamMatchInput('FAKE-A', plain_strength, roster),
-                                      plain.player_for_position('P'), opponent_pitcher=opponent)
-            if set(plain.starter_ids) != {slot.player_id for slot in kept.batting_order}:
-                continue
-            for hot in roster:
-                if hot.primary_position == 'P' or hot.player_id in plain.starter_ids:
-                    continue
-                bonus = {hot.player_id: 8.0}
-                strength = generator.generate(roster, form_bonus=bonus)
-                lineup = strength.starting_lineup
-                if hot.player_id not in lineup.starter_ids:
-                    continue
-                position = next(e.defensive_position for e in lineup.entries if e.player_id == hot.player_id)
-                original = by_id[plain.player_for_position(position)]
-                # 加点がなければ、試合直前の比較で元の先発に戻される選手（全員右打ち・相手も右投手）
-                if (sim._hitting_value(original, opponent) - sim._hitting_value(hot, opponent) < 3
-                        or position in ('C', 'DH')):
-                    continue
-                team = TeamMatchInput('FAKE-A', strength, roster)
-                tactics = CoachTactics(form_bonus=tuple(bonus.items()))
-                state = sim._initial_state(team, lineup.player_for_position('P'),
-                                           opponent_pitcher=opponent, tactics=tactics)
-                start = {e.player_id: (e.batting_order, e.defensive_position)
-                         for e in state.initial_lineup.entries}
-                planned = {e.player_id: (e.batting_order, e.defensive_position) for e in lineup.entries}
-                self.assertEqual(planned[hot.player_id], start.get(hot.player_id))
-                checked += 1
-        self.assertGreater(checked, 0)
+        bonus = {hot.player_id: 8.0}
+        strength = generator.generate(roster, form_bonus=bonus)
+        lineup = strength.starting_lineup
+        self.assertEqual(hot.player_id, lineup.player_for_position('2B'))
+        team = TeamMatchInput('FAKE-A', strength, roster)
+        pitcher = lineup.player_for_position('P')
+
+        without_bonus = sim._initial_state(team, pitcher, opponent_pitcher=opponent)
+        self.assertEqual(regular.player_id, without_bonus.initial_lineup.player_for_position('2B'))
+        tactics = CoachTactics(form_bonus=tuple(bonus.items()))
+        with_bonus = sim._initial_state(team, pitcher, opponent_pitcher=opponent, tactics=tactics)
+        self.assertEqual(hot.player_id, with_bonus.initial_lineup.player_for_position('2B'))
+        planned_order = next(e.batting_order for e in lineup.entries if e.player_id == hot.player_id)
+        actual_order = next(e.batting_order for e in with_bonus.initial_lineup.entries if e.player_id == hot.player_id)
+        self.assertEqual(planned_order, actual_order)
 
 
 class BridgeFormTests(unittest.TestCase):

@@ -66,6 +66,11 @@
   都道府県ごとの出場校の数、都道府県ごとの甲子園の勝率の散らばり、夏・選抜の優勝校の評判のランクと連覇・初優勝、
   先発の1試合の球数の分布、準決勝・決勝でのエースの登板の間隔、7日間の球数の上限に届いた投手の数、
   監督の在任年数・勇退の年齢、甲子園で勝った監督が去ったあとの学校の評判の変化
+- 試合前の総合力の高い側が勝つ割合（シミュレーターで行った全試合と総合力の差の帯ごと）。
+  学校画面と同じ計算式を試合用の編成に当てる。総合力が同点の試合と引分は件数を別に出す。
+  ``--reference-abilities`` に比較元の設定フォルダ（``config/abilities``）を渡すと、
+  同じ出場可能な選手・勝敗に対して現行と比較元の設定で編成し、その的中率を比べる。
+  比較用の編成は監督の打順の型、調子の加点、DH、実際の先発投手を指定せずに作る。
 - 表計算で開ける形（``balance_export.py``。出力先の既定は ``out/``。UTF-8（BOM付き））：
   ``--csv``（1行1指標の metrics.csv と、種・期間・コミット・config の revision・日時の conditions.csv）、
   ``--matches-csv``（1行1試合。``--matches-kinds``・``--matches-years`` で絞れる）、
@@ -1169,7 +1174,7 @@ class SituationCounter:
     あわせて、重盗・本盗の数（盗塁の判断の結果から）と、投手の度胸の帯ごとのピンチ・終盤の接戦と
     それ以外の被打率（打席の場面の判断と、打席の結果の球数の計算から）を数える。"""
 
-    def __init__(self, kind_of):
+    def __init__(self, kind_of, overall_weights=None, reference_abilities: Path | None = None):
         self.kind_of = kind_of
         self.year = None
         self.kind = None
@@ -1179,7 +1184,52 @@ class SituationCounter:
         self.pressed = False
         self.fielding = defaultdict(Counter)  # 年度 → 守備位置・帯ごとの打球・単打・失策
         self.hits = defaultdict(Counter)  # 年度・大会区分 → 安打と内野安打
+        self.overall_weights = overall_weights
+        self.strength_predictions = defaultdict(lambda: defaultdict(Counter))
+        self.strength_comparisons = defaultdict(Counter)
+        self.strength_evaluators = ()
+        if reference_abilities is not None:
+            from game_core.team_strength import TeamStrengthGenerator
+
+            self.strength_evaluators = (
+                TeamStrengthGenerator(reference_abilities),
+                TeamStrengthGenerator(ROOT / "config" / "abilities"),
+            )
         self.blowout = defaultdict(Counter)   # 年度 → 大差で勝っている側の打席・作戦・盗塁の試み
+
+    def _add_strength_prediction(self, match_input, winner_id):
+        from .screen.school_views import school_overall
+
+        first, second = match_input.team1, match_input.team2
+        gap = round(school_overall(first.team_strength, self.overall_weights)
+                    - school_overall(second.team_strength, self.overall_weights), 1)
+        rows = self.strength_predictions[match_input.reference_year]
+        rows["all"]["games"] += 1
+        if not winner_id:
+            rows["all"]["draws"] += 1
+        elif gap == 0:
+            rows["all"]["equal_strength"] += 1
+        else:
+            difference = abs(gap)
+            band = "0–2" if difference < 2 else "2–5" if difference < 5 else "5–10" if difference < 10 else "10+"
+            correct = winner_id == (first.school_id if gap > 0 else second.school_id)
+            for name in ("all", band):
+                rows[name]["predicted"] += 1
+                rows[name]["correct"] += correct
+
+        if self.strength_evaluators:
+            paired = self.strength_comparisons[match_input.reference_year]
+            paired["games"] += 1
+            if winner_id:
+                forecast = []
+                for evaluator in self.strength_evaluators:
+                    a = school_overall(evaluator.generate(first.lineup_abilities), self.overall_weights)
+                    b = school_overall(evaluator.generate(second.lineup_abilities), self.overall_weights)
+                    forecast.append(first.school_id if a > b else second.school_id if a < b else None)
+                if all(forecast):
+                    paired["predicted"] += 1
+                    paired["reference_correct"] += forecast[0] == winner_id
+                    paired["correct"] += forecast[1] == winner_id
 
     @contextmanager
     def watching(self):
@@ -1225,6 +1275,8 @@ class SituationCounter:
             counter.year = match_input.reference_year
             counter.kind = counter.kind_of(match_input.competition_id)
             result = simulate(sim, match_input, *args, **kwargs)
+            if counter.overall_weights is not None:
+                counter._add_strength_prediction(match_input, result.winner_id)
             hits = 0
             infield_hits = 0
             for event in result.events:
@@ -1283,6 +1335,21 @@ class SituationCounter:
     def play_summary(self) -> dict:
         """年度 → 重盗・本盗の数と、度胸の帯ごとの被打率。"""
         out = defaultdict(dict)
+        for year, bands in self.strength_predictions.items():
+            out[year]["strength_prediction"] = {
+                name: {"games": row.get("games", row["predicted"]), "draws": row["draws"],
+                       "equal_strength": row["equal_strength"], "predicted": row["predicted"],
+                       "correct": row["correct"], "accuracy": row["correct"] / row["predicted"] if row["predicted"] else None}
+                for name, row in bands.items()
+            }
+        for year, row in self.strength_comparisons.items():
+            predicted = row["predicted"]
+            out[year]["strength_prediction_comparison"] = {
+                "games": row["games"], "predicted": predicted,
+                "reference_correct": row["reference_correct"], "correct": row["correct"],
+                "reference_accuracy": row["reference_correct"] / predicted if predicted else None,
+                "accuracy": row["correct"] / predicted if predicted else None,
+            }
         for year, row in self.steals.items():
             out[year]["steals"] = dict(sorted(row.items()))
         for (year, scope), row in self.hits.items():
@@ -1467,7 +1534,8 @@ def team_strengths(state):
     return strengths
 
 
-def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, exports: dict | None = None) -> dict:
+def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, exports: dict | None = None,
+             reference_abilities: Path | None = None) -> dict:
     """1つの種を進めて指標を集める。``exports`` があれば試合ごと・学校×年度の CSV も書く
     （``{"matches": 出力先, "schools": 出力先, "match_kinds": 大会の種類, "match_years": 年度}``）。"""
     from .live_game_service import LiveGameService
@@ -1480,7 +1548,9 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     tally = BalanceTally(competition_kinds(repo), summer_history(),
                          _load_json(ROOT / "config" / "stats" / "player_rankings_v1.json"),
                          min_team_games)
-    situations = SituationCounter(tally.kind_of)
+    overall_weights = _load_json(ROOT / "config" / "screen" / "screen_v1.json")["school_overall_weights"]
+    situations = SituationCounter(tally.kind_of, overall_weights=overall_weights,
+                                  reference_abilities=reference_abilities)
     limit = _load_json(ROOT / "config" / "match" / "game_rules_v1.json").get("pitch_limit")
     power = PowerTally(repo, tally.kind_of, (int(limit["pitches"]), int(limit["days"])) if limit else None)
     entry_scope = prefectural_entry_scope(repo)
@@ -1597,6 +1667,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                 report[year]["fielding"] = extra["fielding"]
             if "infield_hits" in extra:
                 report[year]["infield_hits"] = extra["infield_hits"]
+            if "strength_prediction" in extra:
+                report[year]["strength_prediction"] = extra["strength_prediction"]
+            if "strength_prediction_comparison" in extra:
+                report[year]["strength_prediction_comparison"] = extra["strength_prediction_comparison"]
             if "blowout" in extra:
                 report[year]["blowout"] = extra["blowout"]
     return report
@@ -1614,6 +1688,13 @@ def average(reports: list[dict]) -> dict:
         return None
     years = set.intersection(*(set(r) for r in reports)) - {POWER_KEY}
     out = {year: merge([r[year] for r in reports]) for year in sorted(years)}
+    for row in out.values():
+        for cell in row.get("strength_prediction", {}).values():
+            cell["accuracy"] = cell["correct"] / cell["predicted"] if cell["predicted"] else None
+        if paired := row.get("strength_prediction_comparison"):
+            predicted = paired["predicted"]
+            paired["reference_accuracy"] = paired["reference_correct"] / predicted if predicted else None
+            paired["accuracy"] = paired["correct"] / predicted if predicted else None
     powers = [r[POWER_KEY] for r in reports if r.get(POWER_KEY)]
     if powers:
         out[POWER_KEY] = {**merge(powers), **merge_seeds(powers)}
@@ -1652,11 +1733,29 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             lines.append(f"  夏の甲子園 1試合あたり（{kp['games']}試合）: 本塁打 {kp['home_runs']} / 盗塁 {kp['stolen_bases']}"
                          f" / 犠打 {kp['sacrifice_bunts']} / 失策 {kp['errors']} / 四死球 {kp['walks_hbp']}"
                          f" / 三振 {kp['strikeouts']} / 打率 {kp['batting_average']} / 出塁率 {kp['on_base']}")
+        if row.get("strength_prediction"):
+            bands = row["strength_prediction"]
+            all_matches = bands["all"]
+            accuracy = "—" if all_matches["accuracy"] is None else f"{all_matches['accuracy']:.2%}"
+            lines.append(f"  試合前の総合力による勝敗予測: {accuracy}（{all_matches['correct']:g}／"
+                         f"{all_matches['predicted']:g}試合、総合力が同点 {all_matches['equal_strength']:g}、"
+                         f"引分 {all_matches['draws']:g}）")
+            lines.append("  総合力の差ごとの的中率（各帯の上端を除く） " + " / ".join(
+                f"{name}点 {bands[name]['accuracy']:.2%}（{bands[name]['predicted']:g}試合）"
+                for name in ("0–2", "2–5", "5–10", "10+") if name in bands and bands[name]["accuracy"] is not None))
         if row.get("infield_hits"):
             cells = row["infield_hits"]
             lines.append("  内野安打（安打のうち） " + " / ".join(
                 f"{label} {cells[scope]['infield_hits']:g}／{cells[scope]['hits']:g}（{cells[scope]['share']:.1%}）"
                 for scope, label in (("all", "全試合"), ("koshien", "夏の甲子園")) if scope in cells))
+        if paired := row.get("strength_prediction_comparison"):
+            if paired["predicted"]:
+                lines.append(
+                    f"  同じ選手・試合で比較した的中率: 比較元 {paired['reference_accuracy']:.2%} → "
+                    f"現行 {paired['accuracy']:.2%}（両方で予測できた {paired['predicted']:g}／"
+                    f"{paired['games']:g}試合）")
+            else:
+                lines.append(f"  同じ選手・試合での比較: 両方で予測できた試合 0／{paired['games']:g}")
         kst = row.get("koshien_starters")
         if kst:
             lines.append(f"  夏の甲子園 先発 {kst['starts']}: 平均 {kst['pitches_mean']}球 / 完投 {kst['complete_game_share']:.1%}")
@@ -2072,8 +2171,9 @@ def format_ability_table(table: dict, run_values: dict[str, float]) -> str:
 
 
 def _run_one(args):
-    seed, until, min_team_games, exports = args
+    seed, until, min_team_games, exports, reference_abilities = args
     return seed, run_seed(seed, until, min_team_games=min_team_games, exports=exports,
+                          reference_abilities=reference_abilities,
                           progress=lambda s, d: print(f"[{s}] {d}", file=sys.stderr, flush=True))
 
 
@@ -2093,6 +2193,9 @@ def main(argv=None) -> int:
                         help="個人成績の上位に入れる選手のチームの最少試合数（年度ごと）")
     parser.add_argument("--actual-tournaments", type=int, default=10,
                         help="実際の値に使う直近の夏の甲子園の大会の数（進める年数にそろえる）")
+    parser.add_argument("--reference-abilities", type=Path, metavar="DIR",
+                        help="同じ選手・勝敗に対する設定の比較（比較元の config/abilities）。"
+                             "編成に監督の打順の型・調子の加点・DH・実際の先発投手は指定しない")
     parser.add_argument("--json", type=Path, help="結果をJSONで書く先（リポジトリの外に置く）")
     _csv_dir(parser, "--csv", "指標の CSV（metrics.csv・conditions.csv。--compare では compare.csv）を書く先")
     _csv_dir(parser, "--matches-csv", "試合ごとの一覧（matches_<種>.csv）を書く先")
@@ -2141,14 +2244,15 @@ def main(argv=None) -> int:
         from concurrent.futures import ProcessPoolExecutor
 
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
-            for seed, report in pool.map(_run_one, [(s, until, args.min_team_games, exports) for s in seeds]):
+            jobs = [(s, until, args.min_team_games, exports, args.reference_abilities) for s in seeds]
+            for seed, report in pool.map(_run_one, jobs):
                 reports[seed] = report
         for seed in seeds:
             print(format_report(f"seed {seed}", reports[seed], actual), flush=True)
     else:
         for seed in seeds:
             reports[seed] = run_seed(seed, until, min_team_games=args.min_team_games, progress=progress,
-                                     exports=exports)
+                                     exports=exports, reference_abilities=args.reference_abilities)
             print(format_report(f"seed {seed}", reports[seed], actual), flush=True)
     first_year = min((int(y) for r in reports.values() for y in r if str(y).isdigit()), default=None)
     conditions = balance_export.run_conditions(seeds, f"{first_year}-04-01" if first_year else "", until)

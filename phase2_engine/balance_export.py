@@ -46,6 +46,7 @@ CATEGORIES = (
     (("coaches",), "監督"),
     (("turnover",), "勢力の入れ替わり"),
     (("per_game",), "試合"), (("steal_kinds",), "試合"), (("fielding",), "守備"),
+    (("strength_prediction",), "試合"), (("strength_prediction_comparison",), "試合"),
     (("tactics",), "作戦"), (("situations",), "作戦"),
     (("substitutions",), "采配"), (("lineup",), "采配"), (("lineup_changes",), "采配"),
     (("splits",), "打撃"), (("platoon_within",), "打撃"),
@@ -85,6 +86,10 @@ LABELS = {
     "pitcher_shuffle": "投手の配置転換", "lineup_changes": "顔ぶれ・打順の変更", "lineup": "打順",
     "splits": "左右別", "platoon_within": "対右・対左の差", "situations": "場面ごとの作戦",
     "steal_kinds": "重盗・本盗", "composure": "度胸", "fielding": "守備",
+    "strength_prediction": "総合力による勝敗予測", "accuracy": "的中率",
+    "strength_prediction_comparison": "同じ選手・試合での評価の比較",
+    "reference_accuracy": "比較元の的中率", "reference_correct": "比較元の的中",
+    "equal_strength": "総合力が同点", "draws": "引分", "predicted": "予測対象", "correct": "的中",
     "rosters": "名簿（7月1日）", "players": "選手", "third_year_pitchers": "3年の投手",
     "velocity_mean": "球速の平均", "velocity_max": "最速", "velocity_bands": "球速の帯",
     "s_count": "Sの人数", "by_grade": "学年ごと", "s_third_main": "3年の主な能力のS",
@@ -207,14 +212,14 @@ def unit(path) -> str:
     leaf, parent = path[-1], path[0]
     if leaf == "change_z":
         return "z"
-    if (any(word in leaf for word in ("share", "success", "average", "rate")) or leaf in ("on_base", "pitched", "started")
+    if (any(word in leaf for word in ("share", "success", "average", "rate", "accuracy")) or leaf in ("on_base", "pitched", "started")
             or parent in ("starter_pitches",) and leaf not in ("starts", "mean", "max", "pitches")):
         return "割合"
     if leaf in ("pitches_mean", "mean_pitches", "per_plate_appearance", "per_team_game", "per_nine_innings"):
         return "球"
     if parent in ("per_game", "koshien_per_game") and leaf != "games":
         return "1試合あたり"
-    if leaf in ("games", "starts", "team_games"):
+    if leaf in ("games", "starts", "team_games") or parent in ("strength_prediction", "strength_prediction_comparison"):
         return "試合"
     if leaf in ("schools", "teams", "first_time", "repeat", "dominant_prefectures", "crowded_prefectures"):
         return "校" if leaf not in ("dominant_prefectures", "crowded_prefectures") else "県"

@@ -125,8 +125,8 @@ class Stage13B3TeamStrengthTests(unittest.TestCase):
 
     def test_config_provenance_is_embedded(self):
         self.assertEqual("team_strength_v1", self.snapshot.team_config_id)
-        self.assertEqual(5, self.snapshot.team_config_revision)
-        self.assertEqual(64, len(self.snapshot.team_config_sha256))
+        self.assertEqual(self.generator.team_config.revision, self.snapshot.team_config_revision)
+        self.assertEqual(self.generator.team_config.canonical_sha256, self.snapshot.team_config_sha256)
         self.assertEqual(64, len(self.snapshot.player_generation_sha256))
 
     def test_snapshot_validator_accepts_generated_snapshot(self):
