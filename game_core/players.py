@@ -212,7 +212,9 @@ class PlayerRosterGenerator:
             numbers = list(range(next_no, next_no + plan.count))
             next_no += plan.count
             positions = model.positions(base_seed, school_id, entry_year, numbers,
-                                        second_years=second, enforce_minimum=enforce)
+                                        second_years=second,
+                                        third_years=[m[2] for m in members if m[0] == entry_year - 2],
+                                        enforce_minimum=enforce)
             members.extend((entry_year, n, pos) for n, pos in zip(numbers, positions))
             floor_hit = floor_hit or (entry_year == reference_year and plan.floor_hit)
 

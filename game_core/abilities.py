@@ -218,15 +218,22 @@ class PlayerAbilityGenerator:
 
     def _position_aptitudes(self, player: Player, rng) -> tuple[tuple[str, int], ...]:
         settings = self.params["position_aptitude"]
-        out: list[tuple[str, int]] = []
+        primary = player.primary_position
+        rule = settings["primary"]
+        noise = {position: rng.gauss(0.0, 1.0) for position in FIELD_POSITIONS}
+        main = _clamp_round(rule["mean"] + noise[primary] * rule["stddev"], rule["min"], rule["max"])
+        transfer, fallback = settings.get("transfer", {}).get(primary, {}), settings["untrained"]
+        out = []
         for position in FIELD_POSITIONS:
-            source = (
-                settings["primary"]
-                if position == player.primary_position
-                else settings["untrained"]
-            )
-            value = rng.gauss(float(source["mean"]), float(source["stddev"]))
-            out.append((position, _clamp_round(value, int(source["min"]), int(source["max"]))))
+            if position == primary:
+                value = main
+            elif position in transfer:
+                value = _clamp_round(main * transfer[position] + noise[position] * settings["transfer_stddev"],
+                                     1, main - settings["below_primary"])
+            else:
+                value = _clamp_round(fallback["mean"] + noise[position] * fallback["stddev"],
+                                     fallback["min"], fallback["max"])
+            out.append((position, value))
         return tuple(out)
 
     def _pitch_repertoire(self, player: Player, rng, *, draw_quality: bool = True,

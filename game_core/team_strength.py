@@ -626,14 +626,15 @@ class TeamStrengthGenerator:
         if held is not None and all(a is b for a, b in zip(held[0], players)):
             return dict(held[1])
 
-        def best(position, pool):
+        def best(position, pool, *, prefer_aptitude=False):
             def key(player):
                 score = self._selection_score(player, position)
                 bias = selection_grade_bias * (2 - player.academic_year)
                 # 投手陣は実能力順という既存契約を維持し、同点時だけ学年で選ぶ。
-                return ((-score, -bias, player.player_id) if position == "P"
-                        else (-(score + bias + form_bonus.get(player.player_id, 0.0)), 0.0,
-                              player.player_id))
+                if position == "P":
+                    return (-score, -bias, player.player_id)
+                aptitude = -player.aptitude(position) if prefer_aptitude else 0
+                return (aptitude, -(score + bias + form_bonus.get(player.player_id, 0.0)), player.player_id)
             return min(
                 pool,
                 key=key,
@@ -643,6 +644,13 @@ class TeamStrengthGenerator:
         # 適性で回す（部員が少ないとき）。投手がいなければ肩の強い野手が投げる。
         picked: dict[str, PlayerAbilitySnapshot] = {}
         used: set[str] = set()
+        backup_target = self.params["small_roster"].get("backup_aptitude_target")
+        backup_floor = self.params["small_roster"].get("backup_aptitude_floor")
+        importance = self.params["defense"]["position_importance"]
+
+        def defense_at(player, position):
+            return self._defense_composite(player, position) * float(importance[position])
+
         if starting_pitcher_id is not None:
             picked['P'] = next(p for p in players if p.player_id == starting_pitcher_id)
             used.add(starting_pitcher_id)
@@ -677,7 +685,28 @@ class TeamStrengthGenerator:
                 nonpitchers = [
                     p for p in pool if p.primary_position != "P"
                 ]
-                player = best(position, nonpitchers or pool)
+                eligible = nonpitchers or pool
+                trained = [p for p in eligible if p.aptitude(position) >= backup_floor] if backup_floor else []
+                player = best(position, trained or eligible, prefer_aptitude=backup_target is not None and not trained)
+                if position != "C" and backup_target is not None and player.aptitude(position) < backup_target:
+                    # 直接の代役より両方の適性が高く、適性合計とチーム守備力も保てる場合だけ入れ替える。
+                    weakest = player.aptitude(position)
+                    direct_defense = defense_at(player, position)
+                    options = (
+                        (min(starter.aptitude(position), reserve.aptitude(other)),
+                         starter.aptitude(position) + reserve.aptitude(other), other, reserve)
+                        for other, starter in picked.items() if other not in ("P", "C")
+                        for reserve in eligible
+                        if starter.aptitude(position) > weakest and reserve.aptitude(other) > weakest
+                        and starter.aptitude(position) + reserve.aptitude(other) >= starter.aptitude(other) + weakest
+                        and defense_at(starter, position) + defense_at(reserve, other)
+                        >= defense_at(starter, other) + direct_defense
+                    )
+                    swap = max(options, key=lambda x: (x[0], x[1], x[2], x[3].player_id), default=None)
+                    if swap is not None:
+                        _, _, other, reserve = swap
+                        player, picked[other] = picked[other], reserve
+                        used.add(reserve.player_id)
             picked[position] = player
             used.add(player.player_id)
         if len(memo) >= 256:

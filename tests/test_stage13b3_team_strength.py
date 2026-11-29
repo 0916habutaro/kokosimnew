@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from game_core.abilities import PlayerAbilityGenerator
 from game_core.players import Player
@@ -106,6 +108,77 @@ class Stage13B3TeamStrengthTests(unittest.TestCase):
             ),
             [entry.quality for entry in staff.entries],
         )
+
+    def test_missing_position_prefers_aptitude_among_available_backups(self):
+        players = [p for p in self.abilities if p.primary_position != "1B"]
+        pool = [p for p in players if p.primary_position == "SS"]
+        better, weaker = sorted(pool, key=lambda p: self.generator._selection_score(p, "SS"))
+
+        def aptitude(player, score):
+            return replace(player, position_aptitude=tuple(
+                (position, score if position == "1B" else value)
+                for position, value in player.position_aptitude
+            ))
+
+        players = [aptitude(p, 83 if p == better else 1) for p in players]
+        lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(weaker.player_id, lineup.player_for_position("SS"))
+        self.assertEqual(better.player_id, lineup.player_for_position("1B"))
+
+    def test_missing_position_can_move_a_starter_if_both_placements_improve(self):
+        players = [p for p in self.abilities if p.primary_position != "1B"]
+        starter_id = self.snapshot.starting_lineup.player_for_position("3B")
+        reserve = next(p for p in players if p.primary_position == "3B" and p.player_id != starter_id)
+        prepared = []
+        for player in players:
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 80 if player.player_id == starter_id else 20
+            if player.player_id != starter_id:
+                aptitudes["3B"] = 70 if player.player_id == reserve.player_id else 20
+            prepared.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        lineup = self.generator.select_starting_lineup(prepared)
+        self.assertEqual(starter_id, lineup.player_for_position("1B"))
+        self.assertEqual(reserve.player_id, lineup.player_for_position("3B"))
+
+    def test_missing_position_keeps_starter_if_the_aptitude_sum_would_fall(self):
+        original = self.snapshot.starting_lineup
+        starter_id = original.player_for_position("3B")
+        direct = next(p for p in self.abilities if p.primary_position == "SS" and p.player_id not in original.starter_ids)
+        players = []
+        for player in self.abilities:
+            if player.primary_position == "1B" or (player.primary_position == "3B" and player.player_id != starter_id):
+                continue
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 70 if player.player_id == starter_id else 55 if player == direct else 20
+            aptitudes["3B"] = 88 if player.player_id == starter_id else 56 if player == direct else 20
+            players.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(starter_id, lineup.player_for_position("3B"))
+        self.assertEqual(direct.player_id, lineup.player_for_position("1B"))
+
+    def test_missing_position_compares_selection_scores_after_the_aptitude_floor(self):
+        starters = self.snapshot.starting_lineup.starter_ids
+        better, weaker = [p for p in self.abilities if p.player_id not in starters and p.primary_position != "P"][:2]
+        players = []
+        for player in self.abilities:
+            if player.primary_position == "1B":
+                continue
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 55 if player == better else 56 if player == weaker else 20
+            players.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        original_score = self.generator._selection_score
+
+        def selection_score(player, position):
+            if position != "1B":
+                return original_score(player, position)
+            return 90 if player.player_id == better.player_id else 50
+
+        with patch.object(self.generator, "_selection_score", side_effect=selection_score):
+            lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(better.player_id, lineup.player_for_position("1B"))
 
     def test_lineup_pitcher_is_ace(self):
         self.assertEqual(

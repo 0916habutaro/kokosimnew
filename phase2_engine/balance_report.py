@@ -36,7 +36,7 @@
 - 暴投・捕逸・重盗・本盗の1試合あたりの数、1打席・1チーム1試合（9回あたり）の球数（段階H1）
 - 度胸（段階G）：投手の度胸の帯（〜44・45〜59・60〜）ごとの、ピンチ・終盤の接戦とそれ以外の被打率
 - 守備（段階H2）：失策の1試合あたりの数（地方大会・夏の甲子園）、守備位置ごとの打球・失策の割合、
-  守った選手の守備の値の帯（〜44・45〜54・55〜）ごとの単打・失策の割合、本職でない位置（適性60未満）の失策の割合
+  守った選手の守備の値の帯（〜44・45〜54・55〜）ごとの単打・失策の割合、本職で守った場合と本職以外で守った場合の割合
 - §11 の調整：地方大会の点差（0〜2・3〜5・6〜9・10以上）と延長の割合、夏の甲子園の直前10年の夏の出場回数
   （0・1・2・3回以上。実在の出場とゲームの年度）、夏の甲子園の1試合あたり（両チーム）の本塁打・盗塁・犠打・
   失策・四死球・三振とチーム打率・出塁率、甲子園の先発の球数・完投、甲子園の大会の個人成績の上位、
@@ -1308,7 +1308,7 @@ class SituationCounter:
             if fielded is not None and result in ("single", "field_out", "reached_on_error"):
                 row = counter.fielding[counter.year]
                 band = next(label for low, label in reversed(FIELDING_BANDS) if fielded.skill >= low)
-                primary = "primary" if fielded.aptitude >= 60 else "out_of_position"
+                primary = "primary" if fielded.primary_position else "out_of_position"
                 for key in (f"pos:{fielded.position}", f"band:{band}", f"apt:{primary}", "all"):
                     row[f"{key}:balls"] += 1
                     row[f"{key}:single"] += result == "single"
@@ -1534,6 +1534,36 @@ def team_strengths(state):
     return strengths
 
 
+def starting_position_coverage(book) -> dict:
+    """新規開始時、単独で先発を組める学校の守備位置ごとの本職と適性。"""
+    from game_core.team_strength import STARTING_POSITIONS, TeamStrengthGenerator
+
+    generator = TeamStrengthGenerator()
+    year = book.first_year
+    counts = {position: Counter() for position in STARTING_POSITIONS}
+    for school in book.school_ids:
+        members = book.roster(year, school).players
+        if len(members) < 9:
+            continue
+        abilities = {p.player_id: book.ability(p) for p in members}
+        lineup = generator.select_starting_lineup(abilities.values())
+        for entry in lineup.entries:
+            position = entry.defensive_position
+            player = abilities[entry.player_id]
+            cell = counts[position]
+            cell["starts"] += 1
+            if player.primary_position != position:
+                cell["off_position"] += 1
+                cell["aptitude_sum"] += player.aptitude(position)
+    return {
+        position: {"starts": cell["starts"], "off_position": cell["off_position"],
+                   "off_position_share": cell["off_position"] / cell["starts"],
+                   "off_position_aptitude": cell["aptitude_sum"] / cell["off_position"]
+                   if cell["off_position"] else None}
+        for position, cell in counts.items() if cell["starts"]
+    }
+
+
 def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, exports: dict | None = None,
              reference_abilities: Path | None = None) -> dict:
     """1つの種を進めて指標を集める。``exports`` があれば試合ごと・学校×年度の CSV も書く
@@ -1563,6 +1593,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                                   autosave_after_action=False)
         session = service.new_game("balance", rng_seed=seed, save_initial=False)
         state = session.state
+        position_coverage = starting_position_coverage(state.rosters)
         last_snapshot = None
         strengths = None
         while True:
@@ -1647,6 +1678,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         writers.finish(state, year, state.current_date, power.ranks)
         power_summary = power.summary(getattr(state, "coaches", None))
     report = tally.summary()
+    report.setdefault(state.rosters.first_year, {})["starting_position_coverage"] = position_coverage
     for year, totals in recruitment.items():
         report.setdefault(year, {})["recruitment"] = totals
     report[POWER_KEY] = power_summary
@@ -1705,6 +1737,13 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
     lines = [f"== {seed_label}"]
     for year, row in sorted((y, r) for y, r in report.items() if y != POWER_KEY):
         lines.append(f"-- {year}年度")
+        if coverage := row.get("starting_position_coverage"):
+            parts = []
+            for position, cell in coverage.items():
+                aptitude = cell["off_position_aptitude"]
+                score = f"{aptitude:.1f}点" if aptitude is not None else "―"
+                parts.append(f"{position} {cell['off_position_share']:.1%}・{score}")
+            lines.append("  新規開始の先発で本職以外が守る割合と平均適性 " + " / ".join(parts))
         recruitment = row.get("recruitment")
         if recruitment:
             lines.append(f"  4月1日の新入生 {recruitment['freshmen']}人 / 有望選手の全国プール "

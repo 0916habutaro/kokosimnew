@@ -16,7 +16,7 @@ import json
 import random
 import threading
 import zlib
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from phase2_engine.models import Team
 from phase2_engine.randomness import namespaced_seed, rng_for
@@ -405,7 +405,8 @@ class RosterBook:
         self._ability_generator = ability_generator
         self._growth = growth
         self._rosters: dict[tuple[int, str], SchoolRoster] = {}
-        self._abilities: dict[tuple[str, int], PlayerAbilitySnapshot] = {}
+        self._abilities: dict[tuple[str, int, int, Injury | None, int], PlayerAbilitySnapshot] = {}
+        self._aptitude_versions: dict[str, int] = {}
         self._fields: dict | None = None
         # 画面は別のスレッドで能力を読む（日付を進めるスレッドと同時）
         self._lock = threading.RLock()
@@ -851,7 +852,7 @@ class RosterBook:
         with self._lock:
             state = self.state(player)
             recent, step = self.recovery(player, day if day is not None else self.today)
-            key = (player.player_id, player.academic_year, step, recent)
+            key = (player.player_id, player.academic_year, step, recent, self.aptitude_version(player.school_id))
             cached = self._abilities.get(key)
             if cached is None:
                 if self._fields is None:
@@ -1003,6 +1004,39 @@ class RosterBook:
                 state = self.state(player)
                 state.games = min(255, state.games + 1)
                 state.season_games = min(255, state.season_games + 1)
+
+    def aptitude_version(self, school_id: str) -> int:
+        """試合で守備適性が伸びた学校のキャッシュを更新するための番号。"""
+        return self._aptitude_versions.get(school_id, 0)
+
+    def grow_fielding_aptitude(
+        self, players: Iterable[Player], positions: Mapping[str, set[str]], *, day: date,
+    ) -> None:
+        """実際に守った位置を1試合に1回ずつ伸ばす。投手の適性は投手能力で扱う。"""
+        if day < date(self.first_year, 4, 1):
+            return
+        rule = self.ability_generator.base_generator.params["position_aptitude"]
+        growth = rule.get("growth_per_game", 0)
+        if not growth:
+            return
+        offsets = {position: len(SCALARS) + index for index, position in enumerate(FIELD_POSITIONS)}
+        schools = set()
+        with self._lock:
+            for player in players:
+                secondary = positions.get(player.player_id, set()) - {player.primary_position, "P"}
+                if not secondary:
+                    continue
+                values = self.state(player).values
+                cap = values[offsets[player.primary_position]] - rule["below_primary"]
+                for position in secondary:
+                    index = offsets[position]
+                    old = values[index]
+                    grown = min(cap, old + growth)
+                    if grown > old:
+                        values[index] = grown
+                        schools.add(player.school_id)
+            for school_id in schools:
+                self._aptitude_versions[school_id] = self.aptitude_version(school_id) + 1
 
     def grow(self, month: date) -> None:
         """``month`` の月の分を伸ばす（その月が終わった次の日に呼ぶ）。"""

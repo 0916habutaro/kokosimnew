@@ -426,13 +426,14 @@ class _Fielded:
     skill_gap: float
     arm_gap: float
     infield_hit: bool = False
+    primary_position: bool = True
 
 
 @dataclass(frozen=True)
 class _FieldingProfile:
-    """守備位置 → (選手, 守備の値, 肩の値, 適性) とチームの基準。"""
+    """守備位置 → (選手, 守備の値, 肩の値, 適性, 本職か) とチームの基準。"""
 
-    players: Mapping[str, tuple[str, float, float, int]]
+    players: Mapping[str, tuple[str, float, float, int, bool]]
     skill_reference: float
     arm_reference: float
 
@@ -1388,7 +1389,7 @@ class MatchSimulator:
         """守っている並び（守備位置, 選手）から、打球を処理する8つの位置の値とチームの基準。"""
         rule = self.params["fielding"]
         shares = rule["reference_share"]
-        out: dict[str, tuple[str, float, float, int]] = {}
+        out: dict[str, tuple[str, float, float, int, bool]] = {}
         for position, player_id in alignment:
             if position not in shares:
                 continue
@@ -1399,6 +1400,7 @@ class MatchSimulator:
                 self._fielding_value(player, position, rule["skill_weights"][group]),
                 self._fielding_value(player, position, rule["arm_weights"]),
                 int(player.aptitude(position)),
+                player.primary_position == position,
             )
         total = sum(float(shares[p]) for p in out)
         return _FieldingProfile(
@@ -1470,7 +1472,7 @@ class MatchSimulator:
             return event_type, None
         ball_type = self._ball_type(event_type, batter, pitcher, rng)
         position = self._fielding_position(event_type, ball_type, self.batting_side(batter, pitcher), rng)
-        player_id, skill, arm, aptitude = profile.players[position]
+        player_id, skill, arm, aptitude, primary = profile.players[position]
         gap = skill - profile.skill_reference
         if event_type in ("single", "field_out", "reached_on_error"):
             event_type = self._fielded_event(event_type, weights, gap, rng)
@@ -1482,7 +1484,7 @@ class MatchSimulator:
         if infield_hit:
             event_type = "single"
         return event_type, _Fielded(position, player_id, ball_type, skill, aptitude, gap,
-                                    arm - profile.arm_reference, infield_hit)
+                                    arm - profile.arm_reference, infield_hit, primary)
 
     def _infield_hit_probability(self, speed: float, infield_skill: float) -> float:
         rule = self.params["fielding"]["infield_hit"]

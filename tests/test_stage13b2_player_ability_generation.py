@@ -73,6 +73,20 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             self.assertGreaterEqual(value, 1)
             self.assertLessEqual(value, 100)
 
+    def test_aptitude_transfers_between_related_positions(self):
+        class CenteredDraw:
+            def gauss(self, mean, stddev):
+                return mean
+
+        rule = self.generator.params["position_aptitude"]
+        for primary, rates in rule["transfer"].items():
+            player = make_player(f"FAKE-{primary}", grade=2, position=primary)
+            values = dict(self.generator._position_aptitudes(player, CenteredDraw()))
+            self.assertEqual(88, values[primary])
+            for position in set(FIELD_POSITIONS) - {primary}:
+                expected = min(83, round(88 * rates[position])) if position in rates else 20
+                self.assertEqual(expected, values[position], (primary, position))
+
     def test_pitcher_has_pitcher_abilities_and_repertoire(self):
         player = make_player("PLYTESTP0000000000001", grade=2, position="P")
         snapshot = self.generator.generate(player, self.year, self.seed)
