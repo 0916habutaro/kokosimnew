@@ -645,6 +645,12 @@ class TeamStrengthGenerator:
         picked: dict[str, PlayerAbilitySnapshot] = {}
         used: set[str] = set()
         backup_target = self.params["small_roster"].get("backup_aptitude_target")
+        backup_floor = self.params["small_roster"].get("backup_aptitude_floor")
+        importance = self.params["defense"]["position_importance"]
+
+        def defense_at(player, position):
+            return self._defense_composite(player, position) * float(importance[position])
+
         if starting_pitcher_id is not None:
             picked['P'] = next(p for p in players if p.player_id == starting_pitcher_id)
             used.add(starting_pitcher_id)
@@ -680,16 +686,21 @@ class TeamStrengthGenerator:
                     p for p in pool if p.primary_position != "P"
                 ]
                 eligible = nonpitchers or pool
-                player = best(position, eligible, prefer_aptitude=backup_target is not None)
+                trained = [p for p in eligible if p.aptitude(position) >= backup_floor] if backup_floor else []
+                player = best(position, trained or eligible, prefer_aptitude=backup_target is not None and not trained)
                 if position != "C" and backup_target is not None and player.aptitude(position) < backup_target:
-                    # 両方を少なくとも直接の代役より得意な位置に置ける場合だけ、既に選んだ野手も回す。
+                    # 直接の代役より両方の適性が高く、適性合計とチーム守備力も保てる場合だけ入れ替える。
                     weakest = player.aptitude(position)
+                    direct_defense = defense_at(player, position)
                     options = (
                         (min(starter.aptitude(position), reserve.aptitude(other)),
                          starter.aptitude(position) + reserve.aptitude(other), other, reserve)
                         for other, starter in picked.items() if other not in ("P", "C")
                         for reserve in eligible
                         if starter.aptitude(position) > weakest and reserve.aptitude(other) > weakest
+                        and starter.aptitude(position) + reserve.aptitude(other) >= starter.aptitude(other) + weakest
+                        and defense_at(starter, position) + defense_at(reserve, other)
+                        >= defense_at(starter, other) + direct_defense
                     )
                     swap = max(options, key=lambda x: (x[0], x[1], x[2], x[3].player_id), default=None)
                     if swap is not None:

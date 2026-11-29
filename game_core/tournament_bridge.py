@@ -316,9 +316,11 @@ class AbilityMatchResolver:
             healthy = tuple(p for p in members if not states[p.player_id][0])
             if len(healthy) >= 9:
                 members = healthy
-            condition = tuple(sorted(
-                (pid, state) for pid, state in states.items() if state != (False, 0)
-            ))
+            recovery = getattr(source, "recovery", None)
+            condition = tuple(
+                (p.player_id, states[p.player_id], recovery(p, day) if recovery and states[p.player_id][1] else None)
+                for p in members if states[p.player_id] != (False, 0)
+            )
         # 能力はその大会の年度のもの（3月に始まる大会も、大会の年度で揃える）。
         # 同じ選手が年度内のいくつもの大会に出るので、一度つくった能力を使い回す。
         # 先発・打順・DHは調子を入れない能力に、監督が見た調子の加点だけを足して決める。
@@ -330,8 +332,12 @@ class AbilityMatchResolver:
         points = self._form_points(members, day)
         tactics = self._with_form(tactics, school_id, day, members, abilities)
         self.__dict__.setdefault("_tactics_on", {})[(competition_id, school_id)] = (day, tactics)
-        key = (competition_id, team_seed, school_id, condition, tactics.selection_grade_bias,
-               tactics.batting_order, tactics.form_bonus, points, tuple(map(id, abilities)))
+        aptitude_versions = (
+            tuple((sid, source.aptitude_version(sid)) for sid in dict.fromkeys(p.school_id for p in members))
+            if hasattr(source, "aptitude_version") else ()
+        )
+        key = (competition_id, reference_year, team_seed, school_id, condition, tactics.selection_grade_bias,
+               tactics.batting_order, tactics.form_bonus, points, tuple(p.player_id for p in members), aptitude_versions)
         cached = self._competition_teams.get(key)
         if cached is not None:
             return cached

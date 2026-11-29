@@ -555,10 +555,14 @@ def validate_team_strength(
     catalog: ConfigDocument,
 ) -> None:
     payload = document.payload
-    backup_target = payload.get("small_roster", {}).get("backup_aptitude_target")
-    if document.revision >= 8 or backup_target is not None:
+    small_roster = payload.get("small_roster", {})
+    backup_target = small_roster.get("backup_aptitude_target")
+    backup_floor = small_roster.get("backup_aptitude_floor")
+    if document.revision >= 8 or backup_target is not None or backup_floor is not None:
         if not 1 <= _require_number(backup_target, "team_strength.small_roster.backup_aptitude_target") <= 100:
             raise ValueError("team strength: invalid backup aptitude target")
+        if not 1 <= _require_number(backup_floor, "team_strength.small_roster.backup_aptitude_floor") <= backup_target:
+            raise ValueError("team strength: invalid backup aptitude floor")
     source_contract = payload.get("source_contract")
     if not isinstance(source_contract, dict):
         raise ValueError("team strength: source_contract required")

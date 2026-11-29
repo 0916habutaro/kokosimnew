@@ -104,6 +104,7 @@
     "fatigue_and_condition_applied_after_base_strength": true
   },
   "small_roster": {
+    "backup_aptitude_floor": 50,
     "backup_aptitude_target": 60,
     "notes_ja": "引退などで部員が少ないときの扱い。その守備位置の選手がいなければ適性で回し、投手がいなければ野手が投げる。本職でない選手の捕手能力などは untrained_ability_value とする。",
     "emergency_pitcher_quality": 20,

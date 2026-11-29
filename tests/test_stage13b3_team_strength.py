@@ -140,6 +140,23 @@ class Stage13B3TeamStrengthTests(unittest.TestCase):
         self.assertEqual(starter_id, lineup.player_for_position("1B"))
         self.assertEqual(reserve.player_id, lineup.player_for_position("3B"))
 
+    def test_missing_position_keeps_starter_if_the_aptitude_sum_would_fall(self):
+        original = self.snapshot.starting_lineup
+        starter_id = original.player_for_position("3B")
+        direct = next(p for p in self.abilities if p.primary_position == "SS" and p.player_id not in original.starter_ids)
+        players = []
+        for player in self.abilities:
+            if player.primary_position == "1B" or (player.primary_position == "3B" and player.player_id != starter_id):
+                continue
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 70 if player.player_id == starter_id else 55 if player == direct else 20
+            aptitudes["3B"] = 88 if player.player_id == starter_id else 56 if player == direct else 20
+            players.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(starter_id, lineup.player_for_position("3B"))
+        self.assertEqual(direct.player_id, lineup.player_for_position("1B"))
+
     def test_lineup_pitcher_is_ace(self):
         self.assertEqual(
             self.snapshot.starting_lineup.player_for_position("P"),
