@@ -389,6 +389,11 @@ class Stage13C2MatchSimulatorTests(unittest.TestCase):
             probability(batter, replace(pitcher, stuff=30, groundball=30)),
             neutral,
         )
+        # 指数が低い投手に対しても、高パワー帯を本塁打の抽選で区別する。
+        weak_pitcher = replace(pitcher, stuff=35, groundball=40)
+        for opponent in (pitcher, weak_pitcher):
+            rates = [probability(replace(batter, power=power), opponent) for power in (75, 85, 95, 100)]
+            self.assertTrue(all(lower < higher for lower, higher in zip(rates, rates[1:])), rates)
 
     def test_match_config_revision_and_status(self):
         self.assertGreaterEqual(self.simulator.config.revision, 19)

@@ -186,6 +186,7 @@ def validate_match_simulation_config(document: ConfigDocument) -> None:
     if (not isinstance(batting, dict) or not _probability(batting.get("contact_scale"))
             or not _probability(batting.get("extra_base_power_share"))
             or not _number(batting.get("home_run_power_scale")) or batting["home_run_power_scale"] <= 0
+            or not _probability(batting.get("home_run_upper_tail_rate"))
             or not _number(batting.get("contact_pivot")) or not 1 <= batting["contact_pivot"] <= 100
             or not _probability(batting.get("max_walk_hbp_share"))
             or not 0 < batting["max_walk_hbp_share"] < 1):

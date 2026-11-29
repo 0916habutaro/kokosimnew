@@ -762,8 +762,10 @@ class MatchSimulator:
         return min(maximum, max(minimum, value))
 
     @staticmethod
-    def _multiplier(exponent: float) -> float:
-        return math.exp(min(2.0, max(-2.0, exponent)))
+    def _multiplier(exponent: float, *, upper_tail_rate: float = 0.0) -> float:
+        if exponent > 2.0:
+            exponent = 2.0 + (exponent - 2.0) * upper_tail_rate
+        return math.exp(max(-2.0, exponent))
 
     @staticmethod
     def _pitch_quality(pitcher: PlayerAbilitySnapshot) -> float:
@@ -923,7 +925,7 @@ class MatchSimulator:
                 + (float(batter.speed) - 50.0) * 0.006
             ),
             "home_run": float(base["home_run"])
-            * self._multiplier(hr_exp),
+            * self._multiplier(hr_exp, upper_tail_rate=float(batting["home_run_upper_tail_rate"])),
             "reached_on_error": float(base["reached_on_error"])
             * self._multiplier(error_exp),
             "fielder_choice": float(base["fielder_choice"]),

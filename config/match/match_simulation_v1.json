@@ -57,6 +57,7 @@
       "contact_scale": 0.64,
       "extra_base_power_share": 0.77,
       "home_run_power_scale": 1.12,
+      "home_run_upper_tail_rate": 0.30,
       "max_walk_hbp_share": 0.20
     },
     "probability_floor": 0.0001,
