@@ -53,12 +53,14 @@ class ExtremeMismatchTests(unittest.TestCase):
         sim = MatchSimulator()
         rule = sim.params["plate_appearance_model"]["min_out_share"]
         free = _Tuned(plate_appearance_model__min_out_share={"pivot": rule["pivot"], "strength": 0.0})
-        raw = out_share(free._event_weights(self.star, self.hopeless, 30.0))
-        kept = out_share(sim._event_weights(self.star, self.hopeless, 30.0))
+        # 四死球の上限に届かない選球眼で、アウトの補正だけを確かめる。
+        batter = replace(self.star, plate_discipline=50)
+        raw = out_share(free._event_weights(batter, self.hopeless, 30.0))
+        kept = out_share(sim._event_weights(batter, self.hopeless, 30.0))
         self.assertLess(raw, rule["pivot"])
         self.assertAlmostEqual(raw + (rule["pivot"] - raw) * rule["strength"], kept)
         # アウト以外の結果どうしの比は変えない
-        a, b = (s._event_weights(self.star, self.hopeless, 30.0) for s in (free, sim))
+        a, b = (s._event_weights(batter, self.hopeless, 30.0) for s in (free, sim))
         self.assertAlmostEqual(a["single"] / a["walk"], b["single"] / b["walk"])
         # ふつうの対戦は変わらない
         self.assertEqual(free._event_weights(self.even, self.average, 50.0),
@@ -205,6 +207,9 @@ class EasingOffTests(unittest.TestCase):
         def relief_innings(from_inning):
             sim = self.busy(pitcher_change_from_inning=from_inning)
             sim._should_change_pitcher = lambda **kwargs: False
+            sim._platoon_reliever = lambda **kwargs: None
+            sim._choose_pinch_hitter = lambda **kwargs: None
+            sim._choose_pinch_runner = lambda **kwargs: None
             innings = []
             for _, result in self.games(sim, count=6):
                 first = {}   # (守る学校, 投手) → 初めて投げた回。学校ごとの最初の投手が先発
@@ -219,7 +224,9 @@ class EasingOffTests(unittest.TestCase):
 
         early = relief_innings(1)
         self.assertTrue(any(inning < 7 for inning in early))   # 設定がなければ早い回にも代える
-        self.assertTrue(all(inning >= 7 for inning in relief_innings(7)))
+        late = relief_innings(7)
+        self.assertTrue(late)
+        self.assertTrue(all(inning >= 7 for inning in late))
         self.assertEqual(7, MatchSimulator().params["blowout"]["pitcher_change_from_inning"])
 
     def test_coach_who_substitutes_often_rests_more_starters_per_half_inning(self):

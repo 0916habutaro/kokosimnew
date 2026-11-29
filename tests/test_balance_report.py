@@ -379,6 +379,36 @@ class PlatoonAndAbilityTableTests(unittest.TestCase):
         rates = ace_ability_table(batter, samples)
         self.assertLess(rates["上位1%の境界"]["average"], rates["中央値"]["average"])
 
+    def test_batting_run_values_and_speed_gap(self):
+        from phase2_engine.balance_report import ability_run_values, ability_table
+
+        changes = ability_run_values()
+        self.assertGreater(changes["打者 power"], 0.0)
+        self.assertGreater(changes["投手 control"], changes["投手 stuff"])
+        ratio = changes["打者 contact"] / changes["打者 power"]
+        self.assertGreaterEqual(ratio, 1.5)
+        self.assertLessEqual(ratio, 2.0)
+        speed = ability_table()["打者 speed"]
+        gap = speed[80]["average"] - speed[30]["average"]
+        self.assertGreaterEqual(gap, 0.020)
+        self.assertLessEqual(gap, 0.030)
+
+    def test_walks_and_hit_by_pitch_stay_below_the_combined_cap(self):
+        from dataclasses import replace
+
+        from phase2_engine.balance_report import _ability_table_simulator, _neutral_player, ability_table
+
+        sim = _ability_table_simulator()
+        neutral = _neutral_player()
+        batter = replace(neutral, plate_discipline=95)
+        pitcher = replace(neutral, control=25)
+        weights = sim._event_weights(batter, pitcher, 50)
+        self.assertEqual(0.20, ability_table()["打者 plate_discipline"][95]["walk"])
+        for outcome in (weights, sim._tactic_weights(weights, "two_strike"),
+                        sim._tactic_weights(weights, "hit_and_run")):
+            self.assertLessEqual((outcome["walk"] + outcome["hit_by_pitch"]) / sum(outcome.values()),
+                                 0.20 + 1e-12)
+
 
 class SituationCounterTests(unittest.TestCase):
     def test_counts_tactics_by_situation_and_restores_the_simulator(self):

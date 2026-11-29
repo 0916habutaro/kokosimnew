@@ -425,13 +425,14 @@ class _Fielded:
     aptitude: int
     skill_gap: float
     arm_gap: float
+    infield_hit: bool = False
 
 
 @dataclass(frozen=True)
 class _FieldingProfile:
-    """守っている並びごとの、守備位置 → (選手, 守備の値, 肩の値, 適性) とチームの基準。"""
+    """守備位置 → (選手, 守備の値, 肩の値, 適性, 内野安打を防ぐ値) とチームの基準。"""
 
-    players: Mapping[str, tuple[str, float, float, int]]
+    players: Mapping[str, tuple[str, float, float, int, float]]
     skill_reference: float
     arm_reference: float
 
@@ -866,6 +867,10 @@ class MatchSimulator:
         scale = model["ability_effect_scale"]
         floor = float(model["probability_floor"])
         defense_center = float(model["defense_center"])
+        batting = model["batting"]
+        contact = float(batter.contact)
+        contact_pivot = float(batting["contact_pivot"])
+        contact_for_singles = contact_pivot + (contact - contact_pivot) * float(batting["contact_scale"])
 
         index = self._pitcher_indexes(pitcher)
         p_control = self._effective_control(pitcher)
@@ -877,20 +882,18 @@ class MatchSimulator:
             float(batter.plate_discipline) - p_control
         ) * float(scale["walk"])
         single_exp = (
-            float(batter.contact) - index["single"]
+            contact_for_singles - index["single"]
         ) * float(scale["single"]) + (
             defense_center - defense_strength
         ) * float(scale["single"]) * 0.45
 
-        extra_batter = (
-            float(batter.contact) * 0.45
-            + float(batter.power) * 0.55
-        )
+        power_share = float(batting["extra_base_power_share"])
+        extra_batter = contact * (1.0 - power_share) + float(batter.power) * power_share
         xbh_exp = (
             extra_batter - index["extra_base_hit"]
         ) * float(scale["extra_base_hit"])
         hr_exp = (
-            float(batter.power) - index["home_run"]
+            50.0 + (float(batter.power) - 50.0) * float(batting["home_run_power_scale"]) - index["home_run"]
         ) * float(scale["home_run"])
         error_exp = (
             50.0 - defense_strength
@@ -900,7 +903,7 @@ class MatchSimulator:
         out_exp = (
             (index["field_out"] - 50.0)
             + (defense_strength - 50.0) * 0.30
-            - (float(batter.contact) - 50.0)
+            - (contact_for_singles - 50.0)
         ) * float(scale["field_out"])
 
         weights = {
@@ -943,7 +946,18 @@ class MatchSimulator:
             factor = target * others / ((1.0 - target) * outs)
             for key in _OUT_EVENTS:
                 weights[key] *= factor
+        self._cap_walks(weights)
         return weights
+
+    def _cap_walks(self, weights: dict[str, float]) -> None:
+        """四死球の合計が指定の打席割合を超える場合は両方の重みを同じ比で下げる。"""
+        limit = float(self.params["plate_appearance_model"]["batting"]["max_walk_hbp_share"])
+        free_pass = weights.get("walk", 0.0) + weights.get("hit_by_pitch", 0.0)
+        maximum = (sum(weights.values()) - free_pass) * limit / (1.0 - limit)
+        if 0.0 < maximum < free_pass:
+            for key in ("walk", "hit_by_pitch"):
+                if key in weights:
+                    weights[key] *= maximum / free_pass
 
     @staticmethod
     def _weighted_choice(rng, weights: dict[str, float]) -> str:
@@ -1139,6 +1153,7 @@ class MatchSimulator:
         out = dict(weights)
         out["strikeout"] = out.get("strikeout", 0.0) * float(rule["strikeout_multiplier"])
         out["walk"] = out.get("walk", 0.0) * float(rule["walk_multiplier"])
+        self._cap_walks(out)
         return out
 
     # ---- 選手の交代（段階F2。値は match_simulation_v1.json の substitutions） ----
@@ -1366,7 +1381,7 @@ class MatchSimulator:
         """守っている並び（守備位置, 選手）から、打球を処理する8つの位置の値とチームの基準。"""
         rule = self.params["fielding"]
         shares = rule["reference_share"]
-        out: dict[str, tuple[str, float, float, int]] = {}
+        out: dict[str, tuple[str, float, float, int, float]] = {}
         for position, player_id in alignment:
             if position not in shares:
                 continue
@@ -1377,6 +1392,8 @@ class MatchSimulator:
                 self._fielding_value(player, position, rule["skill_weights"][group]),
                 self._fielding_value(player, position, rule["arm_weights"]),
                 int(player.aptitude(position)),
+                self._fielding_value(player, position, rule["infield_hit"]["skill_weights"])
+                if group == "infield" else 0.0,
             )
         total = sum(float(shares[p]) for p in out)
         return _FieldingProfile(
@@ -1448,12 +1465,28 @@ class MatchSimulator:
             return event_type, None
         ball_type = self._ball_type(event_type, batter, pitcher, rng)
         position = self._fielding_position(event_type, ball_type, self.batting_side(batter, pitcher), rng)
-        player_id, skill, arm, aptitude = profile.players[position]
+        player_id, skill, arm, aptitude, infield_skill = profile.players[position]
         gap = skill - profile.skill_reference
         if event_type in ("single", "field_out", "reached_on_error"):
             event_type = self._fielded_event(event_type, weights, gap, rng)
+        infield_hit = (
+            event_type == "field_out" and ball_type == "ground" and position not in _OUTFIELD
+            and weights.get("single", 0.0) > 0.0
+            and rng.random() < self._infield_hit_probability(batter.speed, infield_skill)
+        )
+        if infield_hit:
+            event_type = "single"
         return event_type, _Fielded(position, player_id, ball_type, skill, aptitude, gap,
-                                    arm - profile.arm_reference)
+                                    arm - profile.arm_reference, infield_hit)
+
+    def _infield_hit_probability(self, speed: float, infield_skill: float) -> float:
+        rule = self.params["fielding"]["infield_hit"]
+        probability = (
+            float(rule["base"])
+            + (speed - 50.0) * float(rule["per_speed_point"])
+            - (infield_skill - 50.0) * float(rule["per_skill_point"])
+        )
+        return self._clamp_probability(probability, 0.0, float(rule["max"]))
 
     def _classify_out(
         self,
@@ -1707,6 +1740,7 @@ class MatchSimulator:
         rng,
         outs: int = 0,
         running_start: bool = False,
+        infield_hit: bool = False,
     ) -> tuple[list[str], int, int]:
         """``outs`` は打席の前のアウトの数（凡退の間の進塁・得点は3アウト目では起きない）。
         ``running_start`` はエンドラン（一塁走者が先にスタートしている）。"""
@@ -1725,6 +1759,9 @@ class MatchSimulator:
         if event_type == "single":
             if third is not None:
                 scored.append(third)
+            if infield_hit:
+                bases[:] = [batter_id, first, second]
+                return scored, outs, len(scored)
             new_third: str | None = None
             if second is not None:
                 runner = offense_players[second]
@@ -2862,6 +2899,7 @@ class MatchSimulator:
                                 fielded.arm_gap * float(self.params["fielding"]["advance_points_per_arm_point"]))),
                             rng=event_rng,
                             outs=outs,
+                            infield_hit=fielded is not None and fielded.infield_hit,
                             **({"running_start": True} if tactic == "hit_and_run" else {}),
                         )
                     if tactic == "hit_and_run":
@@ -3100,6 +3138,8 @@ class MatchSimulator:
                                 *((('tactic', f"{tactic}:{tactic_outcome}"),) if tactic else ()),
                                 *((('fielder', f"{fielded.position}|{fielded.player_id}"),)
                                   if fielded is not None and event_type == "reached_on_error" else ()),
+                                *((('infield_hit', fielded.position),)
+                                  if fielded is not None and fielded.infield_hit else ()),
                                 *((('bases_after_play', self._bases_text(bases_after_play)),)
                                   if steal or advance else ()),
                                 *((('steal', ';'.join(f"{r}|{f + 1}|{x}|{catcher_id}" for r, f, x in steal)),)
