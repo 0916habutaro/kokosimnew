@@ -24,11 +24,13 @@
     ]
   },
   "advance": {
-    "max_days": 400
+    "max_days": 400,
+    "competition_start_previous_day": false
   },
   "notes_ja": {
     "big_scene": "まとめて進めるとき「大きな場面で止まる」を選ぶと、この条件に合う試合がある日の前で止まる（決勝。夏の地方大会の決勝は代表決定戦）",
-    "advance.max_days": "「次の試合日まで」「大会が終わるまで」で進める日数の上限",
+    "advance.max_days": "「次の試合日まで」「大会が始まるまで」「大会が終わるまで」で進める日数の上限",
+    "advance.competition_start_previous_day": "大会が始まるまで進めるとき、false は最初の試合日の朝、true は前日の朝で止まる",
     "player_records": "記録の画面の「個人の記録」：部門ごとに leaders 位まで出す。打率は打席がチームの試合数×plate_appearances_per_team_game 以上、防御率は投球回がチームの試合数×innings_per_team_game 以上の選手だけ（チームの試合数は同じ絞り込み＝年度・大会での、その選手の学校の試合数。学年で絞ったときはその学年だった年度の分）",
     "school_overall_weights": "学校一覧の「総合」：学校能力（打撃・投手・守備・走力）をこの重みで合わせる",
     "featured_match": "今日の画面の「注目の試合」：全国大会の試合は大会ごとの上限なしで先に並べ、残りを 大会の点＋回戦の点＋両校の総合の平均×ability_weight の高い順に、合わせて count 試合まで。全国大会以外は1つの大会から max_per_competition 試合まで",

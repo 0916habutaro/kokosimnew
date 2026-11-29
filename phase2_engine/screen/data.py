@@ -21,10 +21,12 @@ from ..career_state import CareerState
 from ..paths import resolve_data_file
 from ..save_slots import SAVE_KIND_MANUAL
 from ..school_edits import SchoolEdits
+from ..school_year import school_year_end, school_year_of
 from .competition_views import (
     POSITION_LABELS,
     bracket_layout,
     competition_list,
+    first_match_day,
     has_started,
     main_runtime,
     match_detail,
@@ -84,15 +86,26 @@ WEEKDAYS = "月火水木金土日"
 
 ADVANCE_DAY = "day"
 ADVANCE_NEXT_MATCH_DAY = "next_match_day"
+ADVANCE_COMPETITION_START = "competition_start"
 ADVANCE_COMPETITION_END = "competition_end"
 ADVANCE_DATE = "date"
 ADVANCE_MODES = (
-    ADVANCE_DAY, ADVANCE_NEXT_MATCH_DAY, ADVANCE_COMPETITION_END, ADVANCE_DATE,
+    ADVANCE_DAY, ADVANCE_NEXT_MATCH_DAY, ADVANCE_COMPETITION_START, ADVANCE_COMPETITION_END,
+    ADVANCE_DATE,
 )
 
 STOP_BIG_SCENE = "big_scene"
 STOP_MATCH_DAY = "match_day"
+STOP_COMPETITION_START = "competition_start"
 STOP_COMPETITION_END = "competition_end"
+
+COMPETITION_START_GROUPS = {
+    "summer_local_qualifier": "夏の地方大会",
+    "autumn_prefectural": "秋季県大会",
+    "spring_prefectural": "春季県大会",
+    "autumn_regional": "秋季地区大会",
+}
+NO_UPCOMING_COMPETITIONS = "今年度にこれから始まる大会はありません"
 
 MENU = (
     {"id": "today", "label": "今日"},
@@ -310,6 +323,7 @@ class GameScreenData:
             if isinstance(self.state, CareerState) else self.state.year,
             "today_match_count": len(self.today_matches()),
             "active_competitions": self.active_competitions(),
+            "upcoming_competitions": self.upcoming_competitions(),
         }
 
     # ---- 今日の試合 ----
@@ -357,6 +371,55 @@ class GameScreenData:
             rows, key=lambda row: (row["next_date"] or "9", row["name"])
         )
 
+    def upcoming_competitions(self) -> dict:
+        """今年度の未開催大会と、その中で最初に開幕する日を選べるまとまり。"""
+        today = self.state.current_date
+        year = school_year_of(today)
+        season = _seasons(self.state).get(year)
+        groups = {}
+        individual = []
+        if season is not None:
+            today_iso = today.isoformat()
+            competitions = self.service.repo.competitions
+            prefectures = self._competition_prefectures()
+            for cid in season.annual_templates:
+                scheduled = season.competitions.get(cid)
+                start_date = first_match_day(season, cid)
+                if not start_date or start_date <= today_iso or (
+                    scheduled is not None
+                    and (scheduled.is_complete or has_started(scheduled, today_iso))
+                ):
+                    continue
+                competition = competitions.get(cid, {})
+                fallback = competition.get("competition_name", cid)
+                name = self._competition_name(season, cid, fallback)
+                individual.append({
+                    "competition_id": cid, "name": name, "start_date": start_date,
+                    "prefectures": prefectures.get(cid, []),
+                })
+                kind = competition.get("competition_type")
+                if kind in COMPETITION_START_GROUPS:
+                    groups.setdefault(kind, []).append(cid)
+
+        individual.sort(key=lambda row: (row["start_date"], row["name"]))
+        dates = {row["competition_id"]: row["start_date"] for row in individual}
+        group_options = [
+            {
+                "competition_group": kind, "name": COMPETITION_START_GROUPS[kind],
+                "start_date": min(dates[cid] for cid in members),
+                "competition_ids": members,
+            }
+            for kind, members in groups.items()
+        ]
+        group_options.sort(key=lambda row: (row["start_date"], row["name"]))
+        codes = sorted({code for row in individual for code in row["prefectures"]})
+        return {
+            "school_year": year,
+            "groups": group_options,
+            "individual": individual,
+            "prefectures": [[code, self.prefectures.get(code, code)] for code in codes],
+        }
+
     # ---- 日付を進める ----
 
     def advance(
@@ -365,6 +428,7 @@ class GameScreenData:
         *,
         target_date: str = "",
         competition_id: str = "",
+        competition_group: str = "",
         school_year: int | None = None,
         stop_at_big_scene: bool = False,
         on_day: Callable[[dict], None] | None = None,
@@ -372,7 +436,8 @@ class GameScreenData:
         """日付を進めて、進めた結果と新しい上の帯を返す。
 
         ``mode`` は 1日（day）／次の試合日まで（next_match_day）／大会が
-        終わるまで（competition_end）／指定日まで（date）。まとめて進めるとき
+        始まるまで（competition_start）／終わるまで（competition_end）／
+        指定日まで（date）。まとめて進めるとき
         ``stop_at_big_scene`` なら、大きな場面（決勝・代表決定）の日の前で止まる。
         """
         if mode not in ADVANCE_MODES:
@@ -397,6 +462,36 @@ class GameScreenData:
             checks.append(
                 lambda _: STOP_MATCH_DAY if self.today_matches() else ""
             )
+        if mode == ADVANCE_COMPETITION_START:
+            upcoming = self.upcoming_competitions()
+            if school_year is not None and int(school_year) != upcoming["school_year"]:
+                raise ValueError("今年度の大会を選んでください")
+            if not upcoming["individual"]:
+                raise ValueError(NO_UPCOMING_COMPETITIONS)
+            key = "competition_group" if competition_group else "competition_id"
+            options = upcoming["groups"] if competition_group else upcoming["individual"]
+            selected = next(
+                (row for row in options if row[key] == (competition_group or competition_id)), None,
+            )
+            if selected is None:
+                raise ValueError("今年度の、まだ始まっていない大会を選んでください")
+            competition_ids = selected.get("competition_ids", [competition_id])
+            season = _seasons(self.state)[upcoming["school_year"]]
+            previous_day = self.config["advance"].get("competition_start_previous_day", False)
+            offset = timedelta(days=int(previous_day))
+            if not isinstance(self.state, CareerState):
+                target = min(target, school_year_end(season.year))
+
+            def check_competition_start(state) -> str:
+                match_day = (state.current_date + offset).isoformat()
+                dates = (first_match_day(season, cid) for cid in competition_ids)
+                return STOP_COMPETITION_START if min(filter(None, dates), default="") == match_day else ""
+
+            opening = "明日" if previous_day else "今日"
+            stop_message = f'{selected["name"]}が{opening}から始まります'
+            if check_competition_start(self.state):
+                return self._advanced(start, {}, STOP_COMPETITION_START, stop_message)
+            checks.append(check_competition_start)
         if mode == ADVANCE_COMPETITION_END:
             season = _seasons(self.state).get(
                 int(school_year) if school_year is not None
@@ -426,15 +521,22 @@ class GameScreenData:
             stop_before=stop_before if checks else None,
             on_day=on_day,
         )
-        return self._advanced(start, result, result.get("stopped_reason", ""))
+        stopped = result.get("stopped_reason", "")
+        if mode == ADVANCE_COMPETITION_START:
+            # 上限日には advance_to のループが入らないため、到着時にも確認する。
+            stopped = stopped or check_competition_start(self.state)
+            if stopped == STOP_COMPETITION_START:
+                return self._advanced(start, result, stopped, stop_message)
+        return self._advanced(start, result, stopped)
 
-    def _advanced(self, start: date, result: dict, stopped: str) -> dict:
+    def _advanced(self, start: date, result: dict, stopped: str, stop_message: str = "") -> dict:
         header = self.header()
         return {
             "from_date": start.isoformat(),
             "to_date": header["date"],
             "played_match_count": int(result.get("played_match_count", 0)),
             "stopped_reason": stopped,
+            "stop_message": stop_message,
             "big_scene_matches": (
                 self.big_scene_matches()
                 if stopped == STOP_BIG_SCENE else []

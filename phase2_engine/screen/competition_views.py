@@ -74,6 +74,21 @@ def _first_day(season, competition_id: str, calendar: dict, scheduled) -> str:
     return min(days) if days else ""
 
 
+def first_match_day(season, competition_id: str) -> str:
+    """組まれた最初の試合日。対戦が未確定なら、予選を含めた予定の初日。"""
+    scheduled = season.competitions.get(competition_id)
+    if scheduled is not None:
+        first = min((m.match_date for m in scheduled.matches.values() if m.match_date), default="")
+        if first:
+            return first
+    calendar = season.calendar_rows.get(competition_id, {})
+    game_date = (calendar.get("game_date_list") or "").split(";", 1)[0]
+    return _first_day(
+        season, competition_id,
+        {"start_date": game_date or calendar.get("start_date", "")}, None,
+    )
+
+
 def competition_list(
     seasons: dict, plans: dict, repo, names, short_names, *, union_name=None,
 ) -> list[dict]:

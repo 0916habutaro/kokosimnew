@@ -4,13 +4,15 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import re
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from phase2_engine import DataRepository, LiveGameService
+from phase2_engine.career_state import CareerState
 from phase2_engine.screen.app import ScreenApi, WEB_DIR, build_parser, open_session
 from phase2_engine.screen.data import GameScreenData
 
@@ -119,6 +121,153 @@ class ScreenDataTests(unittest.TestCase):
             self.data.advance("date", target_date="2026-04-01")
         with self.assertRaises(ValueError):
             self.data.advance("sideways")
+
+
+class FixtureSeason:
+    def __init__(self, year, today, repo, dates):
+        self.year = year
+        self.start_date = self.current_date = date.fromisoformat(today)
+        self.repo = repo
+        self.annual_templates = dict.fromkeys(dates)
+        self.calendar_rows = {cid: {"start_date": day} for cid, day in dates.items()}
+        self.stage_date_lists = {}
+        self.competitions = {}
+
+    def add_match(self, cid, day, round_name="1回戦"):
+        match = SimpleNamespace(match_date=day, round_name=round_name, status="pending")
+        self.competitions[cid] = SimpleNamespace(
+            is_complete=False, competition_name=self.repo.competitions[cid]["competition_name"],
+            matches={cid: match}, next_scheduled_date=lambda: day,
+        )
+        return match
+
+    def today_matches(self):
+        return [
+            {"competition_id": cid, "stage_code": "MAIN", "round_name": match.round_name}
+            for cid, scheduled in self.competitions.items()
+            for match in scheduled.matches.values()
+            if match.match_date == self.current_date.isoformat() and match.status == "pending"
+        ]
+
+    def next_day(self):
+        matches = self.today_matches()
+        for row in matches:
+            cid = row["competition_id"]
+            self.competitions[cid].matches[cid].status = "completed"
+            self.competitions[cid].is_complete = True
+        self.current_date += timedelta(days=1)
+        return {"played_match_count": len(matches)}
+
+
+class CompetitionStartTests(unittest.TestCase):
+    def setUp(self):
+        types = {
+            "later": ("夏の架空乙県大会", "summer_local_qualifier"),
+            "first": ("夏の架空甲県大会", "summer_local_qualifier"),
+            "started": ("架空春季大会", "spring_prefectural"),
+            "national": ("架空全国大会", "national_championship"),
+            "next_year": ("翌年度の架空大会", "spring_prefectural"),
+        }
+        repo = SimpleNamespace(competitions={
+            cid: {"competition_name": name, "competition_type": kind}
+            for cid, (name, kind) in types.items()
+        })
+        self.season = FixtureSeason(2026, "2026-07-01", repo, {
+            "later": "2026-07-08", "started": "2026-07-01",
+            "first": "2026-07-06", "national": "2026-07-20",
+        })
+        self.first_match = self.season.add_match("first", "2026-07-05")
+        self.season.add_match("started", "2026-07-01")
+        self.seasons = {2026: self.season}
+        self.service = LiveGameService.__new__(LiveGameService)
+        self.service.repo = repo
+        self.service.autosave_after_action = False
+        self.data = GameScreenData.__new__(GameScreenData)
+        self.data.service = self.service
+        self.data.session = SimpleNamespace(slot_id="fixture")
+        self.data.config = {
+            "advance": {"max_days": 30},
+            "big_scene": {
+                "stage_codes": ["MAIN"], "round_names": ["決勝"],
+                "competition_types": ["spring_prefectural"],
+            },
+        }
+        self.data.competition_names = lambda cid, name: name
+        self.data._competition_prefs = {"later": ["02"], "first": ["01"]}
+        self.data.prefectures = {"01": "架空甲県", "02": "架空乙県"}
+        self.set_career()
+
+    def set_career(self):
+        self.data.session.state = CareerState(
+            self.seasons, current_date=self.season.current_date,
+            plans={year: SimpleNamespace(entries={}) for year in self.seasons},
+        )
+
+    def test_stops_on_first_match_day_before_playing(self):
+        result = self.data.advance("competition_start", competition_id="first")
+        self.assertEqual("2026-07-05", result["to_date"])
+        self.assertEqual("competition_start", result["stopped_reason"])
+        self.assertEqual("夏の架空甲県大会が今日から始まります", result["stop_message"])
+        self.assertEqual("pending", self.first_match.status)
+        self.assertEqual(1, result["played_match_count"])
+        self.assertNotIn("first", [row["competition_id"]
+                                  for row in self.data.upcoming_competitions()["individual"]])
+
+    def test_options_exclude_started_and_sort_first_match_days(self):
+        upcoming = self.data.header()["upcoming_competitions"]
+        self.assertEqual(["first", "later", "national"],
+                         [row["competition_id"] for row in upcoming["individual"]])
+        self.assertEqual(["01"], upcoming["individual"][0]["prefectures"])
+        self.assertEqual([["01", "架空甲県"], ["02", "架空乙県"]], upcoming["prefectures"])
+        with self.assertRaisesRegex(ValueError, "まだ始まっていない大会"):
+            self.data.advance("competition_start", competition_id="started")
+
+    def test_group_stops_at_earliest_member(self):
+        result = self.data.advance("competition_start", competition_group="summer_local_qualifier")
+        self.assertEqual("2026-07-05", result["to_date"])
+        self.assertEqual("夏の地方大会が今日から始まります", result["stop_message"])
+        self.assertEqual("pending", self.first_match.status)
+        self.assertEqual("2026-07-08",
+                         result["header"]["upcoming_competitions"]["groups"][0]["start_date"])
+
+    def test_empty_after_last_competition_even_if_next_year_already_loaded(self):
+        self.season.current_date = date(2027, 3, 30)
+        self.seasons[2027] = FixtureSeason(2027, "2027-03-30", self.service.repo, {
+            "next_year": "2027-04-02",
+        })
+        self.set_career()
+        self.assertEqual(
+            {"school_year": 2026, "groups": [], "individual": [], "prefectures": []},
+            self.data.header()["upcoming_competitions"],
+        )
+        with self.assertRaisesRegex(ValueError, "今年度にこれから始まる大会はありません"):
+            self.data.advance("competition_start", competition_id="next_year")
+
+    def test_previous_day_can_be_today(self):
+        self.first_match.match_date = "2026-07-02"
+        self.data.config["advance"]["competition_start_previous_day"] = True
+        result = self.data.advance("competition_start", competition_id="first")
+        self.assertEqual("2026-07-01", result["to_date"])
+        self.assertEqual("夏の架空甲県大会が明日から始まります", result["stop_message"])
+        self.assertEqual(0, result["played_match_count"])
+
+    def test_big_scene_can_stop_before_opening(self):
+        final = self.season.add_match("started", "2026-07-03", "決勝")
+        result = self.data.advance(
+            "competition_start", competition_id="first", stop_at_big_scene=True,
+        )
+        self.assertEqual("2026-07-03", result["to_date"])
+        self.assertEqual("big_scene", result["stopped_reason"])
+        self.assertEqual("pending", final.status)
+
+    def test_day_limit_before_or_on_opening(self):
+        self.data.config["advance"]["max_days"] = 2
+        result = self.data.advance("competition_start", competition_id="first")
+        self.assertEqual("2026-07-03", result["to_date"])
+        self.assertEqual("", result["stopped_reason"])
+        result = self.data.advance("competition_start", competition_id="first")
+        self.assertEqual("2026-07-05", result["to_date"])
+        self.assertEqual("competition_start", result["stopped_reason"])
 
 
 class ScreenApiTests(unittest.TestCase):
