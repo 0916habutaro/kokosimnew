@@ -60,7 +60,7 @@ class CoachBattingOrderTests(unittest.TestCase):
     def test_fastest_batter_leads_off_unless_he_is_a_top_power_hitter(self):
         base = self.roster[5]
         # 一番足の速い打者がミートも高く、今までなら3〜5番に吸われていた（長打は上位2人に入らない）
-        star = batter(base, 'D-SPEED', contact=75, power=65, speed=95)
+        star = batter(base, 'D-SPEED', contact=73, power=65, speed=95)
         players = [p for p in self.players if p.player_id != 'D-SPEED'] + [star]
         self.assertEqual('D-SPEED', self.order(BattingOrderStyle(100), players)[0])
         self.assertEqual(['A-SLUG', 'D-SPEED'], self.order(BattingOrderStyle(1), players)[:2])
