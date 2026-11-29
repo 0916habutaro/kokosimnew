@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from game_core.match_contract import (
     MatchSimulationInput,
@@ -125,6 +126,31 @@ class GameRulesTests(_TeamsFixture):
                 ended_early += outs < 3
         self.assertGreater(in_play, 0)
         self.assertGreater(ended_early, 0)
+
+    def test_batting_mercy_skips_baserunning_after_the_last_hit(self):
+        # 4回裏までと5回表は三者凡退。5回裏、9本塁打と三塁打のあと適時打で10点差に達する。
+        match_input = self._input(0, 2, 0)
+        outcomes = ["strikeout"] * 27 + ["home_run"] * 9 + ["triple", "single"]
+        with (
+            patch.object(self.simulator, "_choose_tactic", return_value=None),
+            patch.object(self.simulator, "_weighted_choice", side_effect=outcomes),
+            patch.object(self.simulator, "_field_ball", side_effect=lambda event_type, **_: (event_type, None)),
+            patch.object(self.simulator, "_wild_pitch_or_passed_ball", return_value=None) as advance,
+            patch.object(self.simulator, "_attempt_steal", return_value=None) as steal,
+        ):
+            result = self.simulator.simulate(match_input, rules=RULES)
+
+        validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
+        self.assertEqual((0, 10, 5, "bottom"),
+                         (result.team1_score, result.team2_score, result.last_inning, result.ending_half))
+        self.assertEqual(len(outcomes), len(result.events))
+        last = result.events[-1]
+        self.assertEqual(("single", 1), (last.event_type, last.runs_scored))
+        self.assertNotIn("advance", dict(last.metadata))
+        self.assertNotIn("steal", dict(last.metadata))
+        # 三者凡退の半回は各2打席、5回裏は決着前の10打席だけ走塁を判定する。
+        self.assertEqual(28, advance.call_count)
+        self.assertEqual(28, steal.call_count)
 
 
     def test_mercy_reached_on_a_wild_pitch_or_passed_ball_ends_there(self):

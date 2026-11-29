@@ -13,7 +13,7 @@
     "levels": ["local", "prefectural", "regional"],
     "exclude_rounds_from_end": 1,
     "prefecture_exclude_rounds_from_end": {"14": 2},
-    "source_ja": "5回終了で10点差以上・7回終了で7点差以上（高校野球特別規則）。甲子園（選抜・選手権）と明治神宮大会には適用しない。都道府県大会・地区大会の決勝は適用しない。神奈川は準決勝から適用しない（J:COM 高校野球観戦ナビ https://www2.myjcom.jp/special/tv/sports/baseball/highschool/column_hsbb/calledgame/）"
+    "source_ja": "5回以降は10点差以上、7回以降は7点差以上（日本高野連の高校野球特別規則第21項 https://www.jhbf.or.jp/memberschool/umpire/specialrule_2026_1.pdf#page=6）。甲子園（選抜・選手権）と明治神宮大会には適用しない。都道府県大会・地区大会の決勝は適用しない。神奈川は準決勝から適用しない（J:COM 高校野球観戦ナビ https://www2.myjcom.jp/special/tv/sports/baseball/highschool/column_hsbb/calledgame/）"
   },
   "pitch_limit": {
     "pitches": 500,
@@ -27,7 +27,7 @@
     "notes_ja": "全正式試合で同じ実先発・起用可能者を使い、DHなし・通常DH・兼任DHの9枠合計の予想打撃合成値を比較する。既存BF基準・采配・球数残量と相手の打撃/自校守備から規定回の打者数分布を概算し、複数回の継投を既存の状態モデルで再生する。通常DH候補は救援後のDH消滅と、さらに交代した後の打順損失も比較する。本職投手は排除しない。兼任は野手8人平均以上の打撃適性に加え、降板後の継続利益とより打てる救援への引継ぎを失う点を評価する。予測誤差に対して微小な差を採用しないため合計1以下の改善は見送る（9枠平均では1/9ポイント）。同点はDHなし。採用率の目標・固定確率・選択用乱数は使わない。失点による早期降板・コールド・延長の予知ではない。"
   },
   "notes_ja": {
-    "thresholds": "[回, 点差]：その回が終わった時点（後攻が勝っているときは表が終わった時点）で点差がこれ以上なら試合終了",
+    "thresholds": "[回, 点差]：その回以降、表の終了時または裏の攻撃中に後攻が規定の点差でリードしたら試合終了。先攻がリードしている場合は裏の終了時に判定する",
     "levels": "コールドを使う大会の区分（competitions.csv の competition_level）",
     "exclude_rounds_from_end": "本大会（MAIN）の最後の何回戦はコールドにしないか（1＝決勝だけ）",
     "prefecture_exclude_rounds_from_end": "都道府県ごとの例外（都道府県コード → 最後の何回戦）",
