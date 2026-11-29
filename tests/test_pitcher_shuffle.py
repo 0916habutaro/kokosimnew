@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from game_core.coaches import CoachTactics
 from game_core.highlights import game_highlights
@@ -25,7 +26,6 @@ class PitcherShuffleTests(unittest.TestCase):
             players = tuple(replace(p, player_id=f'{sid}-{p.player_id}')
                             for p in make_roster_abilities(school_id=sid, seed=SEED))
             cls.teams.append(TeamMatchInput(sid, generator.generate(players), players))
-        cls.games = [cls.play(i) for i in range(240)]  # 投手に戻る場面は100試合に数回
 
     @classmethod
     def play(cls, i, tactics=SHUFFLER, **kwargs):
@@ -40,32 +40,36 @@ class PitcherShuffleTests(unittest.TestCase):
                 if change.reason in ('pitcher_to_field', 'pitcher_return')]
 
     def test_a_pitcher_moved_to_the_field_returns_and_his_stats_add_up(self):
-        returned = 0
-        for match, result in self.games:
-            for school, change in self.shuffles(result):
-                if change.reason != 'pitcher_return':
-                    continue
-                returned += 1
-                back = next(c for c in change.defensive_changes if c.defensive_position == 'P').after_player_id
-                # 先に同じ投手を守備に残した記録がある（投手 → 守備位置、退く野手の打順に救援）
-                to_field = [c for s, c in self.shuffles(result) if s == school and c.reason == 'pitcher_to_field'
-                            and c.sequence < change.sequence]
-                self.assertEqual(1, len(to_field))
-                moved = {c.defensive_position: c.after_player_id for c in to_field[0].defensive_changes}
-                self.assertIn(back, moved.values())
-                self.assertNotEqual('P', next(p for p, pid in moved.items() if pid == back))
-                # 投げた打席は2回に分かれ、成績は1行にまとまる
-                pitched = [e.pitcher_id == back for e in result.events if e.defense_school_id == school]
-                runs = sum(1 for i, x in enumerate(pitched) if x and (i == 0 or not pitched[i - 1]))
-                self.assertGreaterEqual(runs, 2)
-                rows = [r for r in result.pitcher_stats if r.player_id == back]
-                self.assertEqual(1, len(rows))
-                self.assertEqual(sum(pitched), rows[0].batters_faced)
-                # 勝利・敗戦投手を決める失点の数え直しが合う
-                detail = result.to_dict()
-                detail['highlights'] = game_highlights(result.events)
-                self.assertIsNotNone(pitchers_of_record(detail))
-        self.assertGreater(returned, 5)
+        def change_after_first_batter(*, pitcher, stats, starter, has_next, **_):
+            return pitcher.school_id == 'FAKE-B' and starter and has_next and stats['batters_faced'] == 1
+
+        # 先発が先頭打者に本塁打を打たれて野手に回り、救援が1人投げたら戻る。
+        script = iter(['home_run'])
+        with (
+            patch.object(self.sim, '_should_change_pitcher', side_effect=change_after_first_batter),
+            patch.dict(self.sim.params['pitcher_shuffle']['return'], min_points=0),
+            patch.object(self.sim, '_weighted_choice', side_effect=lambda *_: next(script, 'strikeout')),
+            patch.object(self.sim, '_choose_tactic', return_value=None),
+        ):
+            _, result = self.play(0, replace(SHUFFLER, shuffle_rate=1.0))
+
+        shuffles = self.shuffles(result)
+        self.assertEqual([('FAKE-B', 'pitcher_to_field'), ('FAKE-B', 'pitcher_return')],
+                         [(school, change.reason) for school, change in shuffles])
+        (_, to_field), (_, returned) = shuffles
+        self.assertLess(to_field.sequence, returned.sequence)
+        back = next(c.after_player_id for c in returned.defensive_changes if c.defensive_position == 'P')
+        self.assertIn(back, [c.after_player_id for c in to_field.defensive_changes if c.defensive_position != 'P'])
+        pitched = [event.pitcher_id for event in result.events if event.defense_school_id == 'FAKE-B']
+        self.assertEqual(back, pitched[0])
+        self.assertNotEqual(back, pitched[1])
+        self.assertEqual(back, pitched[2])
+        rows = [row for row in result.pitcher_stats if row.player_id == back]
+        self.assertEqual(1, len(rows))
+        self.assertEqual(pitched.count(back), rows[0].batters_faced)
+        detail = result.to_dict()
+        detail['highlights'] = game_highlights(result.events)
+        self.assertEqual(('FAKE-B', back), pitchers_of_record(detail)['loss'])
 
     def test_pitch_allowance_counts_both_outings(self):
         staff = {t.school_id: t.team_strength.pitching_staff.entries[0].player_id for t in self.teams}
@@ -196,8 +200,6 @@ class ReturnDecisionThroughAGameTests(unittest.TestCase):
     """生成した試合から勝敗判定まで：A が二塁打 → B が四球 → A が再登板して三塁打 → 2対0。"""
 
     def test_runner_left_by_the_returning_pitcher_decides_the_loss(self):
-        from unittest.mock import patch
-
         generator = TeamStrengthGenerator()
         teams = []
         for sid in ('FAKE-A', 'FAKE-B'):
