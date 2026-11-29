@@ -250,6 +250,7 @@ class ScreenApi:
             options.get("mode", ""),
             target_date=options.get("target_date", ""),
             competition_id=options.get("competition_id", ""),
+            competition_group=options.get("competition_group", ""),
             school_year=options.get("school_year"),
             stop_at_big_scene=bool(options.get("stop_at_big_scene")),
             on_day=on_day,

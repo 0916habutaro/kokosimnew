@@ -29,6 +29,12 @@
       <fieldset>
         <legend>どこまで進めるか</legend>
         <label><input type="radio" name="mode" value="next_match_day" checked> 次の試合日まで</label>
+        <label><input type="radio" name="mode" value="competition_start" id="bulk-start-mode"> 大会が始まるまで</label>
+        <div class="bulk-start-options" id="bulk-start-options">
+          <select id="bulk-start-competition" aria-label="これから始まる大会"></select>
+          <select id="bulk-start-prefecture" aria-label="個別の大会を都道府県で絞り込み"></select>
+        </div>
+        <p class="muted bulk-start-empty" id="bulk-start-empty" role="status" hidden>今年度にこれから始まる大会はありません</p>
         <label><input type="radio" name="mode" value="competition_end"> 大会が終わるまで
           <select id="bulk-competition"></select>
         </label>

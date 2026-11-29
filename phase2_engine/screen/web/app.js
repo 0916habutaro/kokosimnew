@@ -60,11 +60,12 @@ function dotDate(iso) {
 
 // 画面の中の日付はこの関数だけで作る。「8月11日（火）」、年をまたぐ表（監督の在任・大会実績）は
 // year で「2026年8月11日」。today なら今日の日付を「今日」と書く。上の帯の大きな日付は dotDate
-function fmtDate(iso, { year = false, today = false } = {}) {
+function fmtDate(iso, { year = false, today = false, weekday = true } = {}) {
   if (!iso) return "";
   if (today && state.header && iso === state.header.date) return "今日";
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
   if (year) return `${y}年${m}月${d}日`;
+  if (!weekday) return `${m}月${d}日`;
   return `${m}月${d}日（${DOW[new Date(y, m - 1, d).getDay()]}）`;
 }
 
@@ -2711,7 +2712,9 @@ async function advance(options) {
   renderHeader(result.header);
   renderPage();
   const parts = [`${result.played_match_count}試合を行いました`];
-  if (result.stopped_reason) parts.unshift(STOP_MESSAGES[result.stopped_reason] || "");
+  if (result.stopped_reason) {
+    parts.unshift(result.stop_message || STOP_MESSAGES[result.stopped_reason] || "");
+  }
   showToast(parts.filter(Boolean).join("。"));
 }
 
@@ -2744,21 +2747,64 @@ async function updateProgress() {
   }
 }
 
+function renderBulkStartOptions() {
+  const { groups, individual } = state.header.upcoming_competitions;
+  const pref = $("bulk-start-prefecture").value;
+  const select = $("bulk-start-competition");
+  const selected = select.value;
+  const option = (row, value) =>
+    `<option value="${esc(value)}">${esc(row.name)}（${fmtDate(row.start_date, { weekday: false })}から）</option>`;
+  const groupOptions = groups.map((row) => option(row, `group|${row.competition_group}`)).join("");
+  const individualOptions = individual.filter((row) => !pref || row.prefectures.includes(pref))
+    .map((row) => option(row, `individual|${row.competition_id}|${row.school_year}`)).join("");
+  select.innerHTML =
+    (groupOptions ? `<optgroup label="まとまり">${groupOptions}</optgroup>` : "") +
+    (individualOptions ? `<optgroup label="個別の大会">${individualOptions}</optgroup>` : "");
+  if (Array.from(select.options).some((row) => row.value === selected)) select.value = selected;
+}
+
 function openBulkDialog() {
   if (state.busy) return;
   const select = $("bulk-competition");
   select.innerHTML = state.header.active_competitions.map((row) =>
     `<option value="${row.school_year}|${esc(row.competition_id)}">${esc(row.short_name)}</option>`).join("");
+  const upcoming = state.header.upcoming_competitions;
+  const empty = !upcoming.individual.length;
+  const startMode = $("bulk-start-mode");
+  if (empty && startMode.checked) {
+    $("bulk-form").querySelector('[value="next_match_day"]').checked = true;
+  }
+  startMode.disabled = empty;
+  $("bulk-start-options").hidden = empty;
+  $("bulk-start-empty").hidden = !empty;
+  const pref = $("bulk-start-prefecture");
+  pref.innerHTML = '<option value="">すべての都道府県</option>' +
+    upcoming.prefectures.map(([code, name]) =>
+      `<option value="${esc(code)}">${esc(name)}</option>`).join("");
+  pref.disabled = !upcoming.prefectures.length;
+  $("bulk-start-competition").replaceChildren();
+  renderBulkStartOptions();
   const dateInput = $("bulk-date");
   dateInput.min = state.header.date;
   if (!dateInput.value || dateInput.value <= state.header.date) dateInput.value = "";
-  $("bulk-dialog").showModal();
+  const dialog = $("bulk-dialog");
+  dialog.returnValue = "";
+  dialog.showModal();
 }
 
 function onBulkClose(event) {
   if (event.target.returnValue !== "start") return;
   const mode = $("bulk-form").elements.mode.value;
   const options = { mode, stop_at_big_scene: $("bulk-stop-big").checked };
+  if (mode === "competition_start") {
+    const [kind, id, year] = $("bulk-start-competition").value.split("|");
+    if (!id) return showToast("大会を選んでください", true);
+    if (kind === "group") options.competition_group = id;
+    else {
+      options.competition_id = id;
+      options.school_year = Number(year);
+    }
+  }
   if (mode === "competition_end") {
     const [year, competitionId] = $("bulk-competition").value.split("|");
     if (!competitionId) return showToast("大会を選んでください", true);
@@ -2793,6 +2839,13 @@ async function start() {
   setBusy(false);
   $("btn-day").addEventListener("click", () => advance({ mode: "day" }));
   $("btn-bulk").addEventListener("click", openBulkDialog);
+  $("bulk-start-prefecture").addEventListener("change", () => {
+    renderBulkStartOptions();
+    $("bulk-start-mode").checked = true;
+  });
+  $("bulk-start-competition").addEventListener("change", () => {
+    $("bulk-start-mode").checked = true;
+  });
   $("bulk-dialog").addEventListener("close", onBulkClose);
 }
 
