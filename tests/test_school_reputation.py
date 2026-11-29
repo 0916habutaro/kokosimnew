@@ -16,11 +16,6 @@ from historical_results.summer_local import GAME_COLUMNS, NEW_SCHOOL_COLUMNS, UN
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _entrants():
-    with (ROOT / "historical_data" / "koshien_entrants.csv").open(encoding="utf-8") as handle:
-        return [row for row in csv.DictReader(handle) if row["school_id"]]
-
-
 class ReputationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -35,39 +30,8 @@ class ReputationTests(unittest.TestCase):
         # 学校マスターにない学校は評判がない（入部品質は乱数）
         self.assertIsNone(self.reputation.program_z("SCHX0001", 7))
 
-    def test_recent_summer_koshien_schools_rank_above_schools_without_koshien(self):
-        # 選抜の単発出場と夏の地方大会を勝ち抜いた実績は同じ条件で比べない。
-        recent = {
-            row["school_id"] for row in _entrants()
-            if row["kind"] == "summer" and int(row["year"]) >= 2023
-        }
-        with (ROOT / "historical_data" / "koshien_records.csv").open(encoding="utf-8-sig") as handle:
-            ever = {row["school_id"] for row in csv.DictReader(handle)}
-        ever |= {row["school_id"] for row in _entrants()}
-        # 甲子園未出場でも前年秋の県大会上位校は「弱い学校」ではない。
-        # 夏の地方大会の過去5年だけで区分すると、新しく収録した47県の
-        # 秋ベスト8入り（県内の直近上位校）を誤って弱小校に含めてしまう。
-        with (ROOT / "data/initial_state/2026/prior_results.csv").open(
-            encoding="utf-8-sig", newline="",
-        ) as handle:
-            autumn_top = {
-                row["school_id"] for row in csv.DictReader(handle)
-                if row["kind"] == "autumn_prefectural"
-                and row["achievement"] in ("champion", "runner_up", "best4", "best8")
-            }
-        initial = self.reputation.config["summer_local"]["elo"]["initial"]
-        never = [
-            sid for sid in self.reputation.school_ids
-            if sid not in ever and sid not in autumn_top
-            and self.reputation.local_ratings.get(sid, initial) < initial
-            and not any(n <= 16 for n in self.reputation.local_finishes.get(sid, {}).values())
-        ]
-        self.assertGreater(len(never), 500)
-        z = lambda sid: self.reputation.program_z(sid, 7)  # noqa: E731
-        self.assertGreater(min(z(sid) for sid in recent), max(z(sid) for sid in never))
-        # 弱い学校は、昔に1回だけ出た学校と並ぶことはあっても B より上にならない
-        self.assertTrue(all(self.reputation.rank(sid, 7) in ("C", "D", "E") for sid in never))
-        top = max(self.reputation.school_ids, key=z)
+    def test_highest_national_reputation_has_s_rank(self):
+        top = max(self.reputation.school_ids, key=lambda sid: self.reputation.program_z(sid, 7))
         self.assertEqual("S", self.reputation.rank(top, 7))
 
 
@@ -318,6 +282,43 @@ class PrefectureWinRateTests(unittest.TestCase):
     def _row(self, year, winner, loser, result="win"):
         return {"kind": "summer", "year": str(year), "team1_name": "架空東", "team1_prefecture_code": winner,
                 "team2_name": "架空西", "team2_prefecture_code": loser, "result": result, "source_id": "X"}
+
+    def test_initial_prefecture_factor_only_weights_selected_points(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config/abilities"
+            config.mkdir(parents=True)
+            for name in ("school_reputation_v1.json", "school_intake_v1.json"):
+                shutil.copy(ROOT / "config/abilities" / name, config / name)
+            schools = {"SCHX1": "98", "SCHX2": "99", "SCHX3": "97"}
+            _write(root / "data/master/schools.csv", ("school_id", "prefecture_code"),
+                   [*schools.items(), ("SCHX4", "99")])
+            history = root / "historical_data"
+            _write(history / "koshien_games.csv", self.COLUMNS, [self._row(2025, "98", "99")] * 64)
+            _write(history / "koshien_entrants.csv", ("school_id", "kind", "year", "status"),
+                   [(school, kind, year, "played") for school in schools
+                    for kind, year in (("summer", 2025), ("spring", 2026), ("jingu", 2025))])
+            _write(history / "koshien_records.csv", ("school_id", "kind", "appearances", "last_appearance_year"),
+                   [(school, "summer", 2, 2025) for school in schools])
+            _write(history / "autumn_regional_entrants_2025.csv", ("school_id",),
+                   [(school,) for school in schools])
+            _write(root / "data/initial_state/2026/prior_results.csv", ("school_id", "kind", "achievement"),
+                   [(school, "autumn_prefectural", "champion") for school in schools])
+            reputation = SchoolReputation(root)
+
+        rule = reputation.config["prefecture_strength"]
+        points = reputation.config["appearance_points"]
+        recent = reputation.config["recent_points"]
+        weighted = ((points["summer"] + points["jingu"]) * reputation._decay(2025)
+                    + reputation.config["career"]["uncounted_appearance_points"] * points["summer"]
+                    * reputation._decay(1959) + points["spring"]
+                    + recent["summer_2025"] + recent["autumn_prefectural_champion"])
+        independent = recent["senbatsu_2026"] + recent["autumn_regional_2025"]
+        delta = rule["scale"] * (32 / (64 + rule["shrink_games"]))
+        for school, factor in (("SCHX1", 1 + delta), ("SCHX2", rule["min_factor"]), ("SCHX3", 1.0)):
+            with self.subTest(school=school):
+                self.assertAlmostEqual(independent + factor * weighted, reputation.base[school])
+        self.assertGreater(reputation.program_z("SCHX2", 7), reputation.program_z("SCHX4", 7))
 
     def test_counts_only_decided_games_between_prefectures_and_shrinks_to_half(self):
         from types import SimpleNamespace

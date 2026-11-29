@@ -6,7 +6,8 @@
 選抜の21世紀枠の出場（``senbatsu_century_entrants.csv``）は推薦による枠なので点にしない。
 夏の地方大会の全試合（``historical_data/summer_local_games.csv``、2021〜2025年）からは、
 県の中の強さ（勝ち負けと点差のレーティング）と毎年の勝ち上がり（ベスト8・16など）を
-足す。県どうしの差は、その県の甲子園の通算勝率から付ける。最後に全校に小さな乱数。
+足す。県内で決まる成績は、その県の近年の甲子園勝率に応じて重みを付ける。
+最後に全校に小さな乱数。
 2025年夏の地方大会に連合チームで出た学校・出なかった学校（``bottom_if_2025_summer``）は、
 ほかの点にかかわらず全国の最も下にまとめて置く（その中は点の順）。
 重みは ``config/abilities/school_reputation_v1.json``。
@@ -77,9 +78,20 @@ class SchoolReputation:
         program = intake["quality_model"]["program_component"]
         self._mean = float(program["mean"])
         self._stddev = float(program["stddev"])
-        self.school_ids = sorted(
-            row["school_id"] for row in _rows(root / "data" / "master" / "schools.csv")
-        )
+        prefecture_of = {
+            row["school_id"]: row["prefecture_code"]
+            for row in _rows(root / "data" / "master" / "schools.csv")
+        }
+        self.school_ids = sorted(prefecture_of)
+        win_rates = self._prefecture_win_rates(root / "historical_data")
+        strength = self.config["prefecture_strength"]
+        factors = {
+            code: max(float(strength["min_factor"]), 1.0 + float(strength["scale"]) * (rate - 0.5))
+            for code, rate in win_rates.items()
+        }
+        self._school_factors = {
+            school_id: factors.get(code, 1.0) for school_id, code in prefecture_of.items()
+        }
         self.base = self._base_points(root / "historical_data", root / "data")
         self.prefecture_offsets: dict[str, float] = {}
         self.local_ratings: dict[str, float] = {}
@@ -87,7 +99,7 @@ class SchoolReputation:
         self.union_rated: set[str] = set()
         self.no_data: set[str] = set()
         self.local_finishes: dict[str, dict[int, int]] = {}
-        self._add_summer_local(root / "historical_data")
+        self._add_summer_local(root / "historical_data", prefecture_of, win_rates)
         # 学校ID → 最も下に置く理由（"union" 連合チーム、"absent" 出なかった）
         self.bottom = self._bottom_schools(root)
         self._by_seed: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
@@ -99,6 +111,7 @@ class SchoolReputation:
     def _base_points(self, history: Path, data: Path) -> dict[str, float]:
         config = self.config
         kind_points = config["appearance_points"]
+        weighted_kinds = config["prefecture_strength"]["weighted_appearance_kinds"]
         recent = config["recent_points"]
         career = config["career"]
         points: dict[str, float] = defaultdict(float)
@@ -117,11 +130,13 @@ class SchoolReputation:
             counted[(school_id, row["kind"])] += 1
             if row["kind"] == "spring" and (school_id, year) in century:
                 continue
-            points[school_id] += float(kind_points[row["kind"]]) * self._decay(year)
+            factor = self._school_factors.get(school_id, 1.0)
+            appearance_factor = factor if row["kind"] in weighted_kinds else 1.0
+            points[school_id] += float(kind_points[row["kind"]]) * self._decay(year) * appearance_factor
             if (row["kind"], year) == ("spring", 2026):
                 points[school_id] += float(recent["senbatsu_2026"])
             elif (row["kind"], year) == ("summer", 2025):
-                points[school_id] += float(recent["summer_2025"])
+                points[school_id] += float(recent["summer_2025"]) * factor
         for row in _rows(history / "koshien_records.csv"):
             school_id, kind = row["school_id"], row["kind"]
             last = int(row["last_appearance_year"] or config["reference_year"])
@@ -132,6 +147,7 @@ class SchoolReputation:
                 points[school_id] += (
                     uncounted * float(career["uncounted_appearance_points"])
                     * float(kind_points[kind]) * self._decay(year)
+                    * self._school_factors.get(school_id, 1.0)
                 )
         for row in _rows(history / "autumn_regional_entrants_2025.csv"):
             if row["school_id"]:
@@ -139,9 +155,10 @@ class SchoolReputation:
         for row in _rows(data / PRIOR_RESULTS):
             if (row["kind"] == "autumn_prefectural" and row["school_id"]
                     and row["achievement"] in ("champion", "runner_up", "best4", "best8")):
-                points[row["school_id"]] += float(
+                school_id = row["school_id"]
+                points[school_id] += float(
                     recent[f"autumn_prefectural_{row['achievement']}"]
-                )
+                ) * self._school_factors.get(school_id, 1.0)
         return dict(points)
 
     def _bottom_schools(self, root: Path) -> dict[str, str]:
@@ -166,16 +183,13 @@ class SchoolReputation:
         known = set(self.school_ids)
         return {sid: kind for sid, kind in out.items() if sid in known}
 
-    def _add_summer_local(self, history: Path) -> None:
+    def _add_summer_local(self, history: Path, prefecture_of: dict[str, str],
+                          win_rate: dict[str, float]) -> None:
         """夏の地方大会の結果（県の中の強さと毎年の勝ち上がり）を点に足す。"""
         config = self.config.get("summer_local")
         games = _rows(history / "summer_local_games.csv")
         if not config or not games:
             return
-        prefecture_of = {}
-        for row in _rows(history.parent / "data" / "master" / "schools.csv"):
-            prefecture_of[row["school_id"]] = row["prefecture_code"]
-        win_rate = self._prefecture_win_rates(history)
         strength = self.config["prefecture_strength"]
         elo = config["elo"]
         initial = float(elo["initial"])
@@ -213,11 +227,8 @@ class SchoolReputation:
                 continue
             year = int(tournament[:4])
             self.local_finishes.setdefault(school_id, {})[year] = reached
-            scale = 1.0 + float(strength["finish_scale_per_win_rate"]) * (
-                win_rate.get(prefecture_of.get(school_id, ""), 0.5) - 0.5
-            )
             points[school_id] += (
-                finish_points.get(reached, 0.0) * scale
+                finish_points.get(reached, 0.0) * self._school_factors.get(school_id, 1.0)
                 * 0.5 ** ((last_year - year) / half_life)
             )
         for school_id, value in points.items():

@@ -34,6 +34,9 @@ LEVELS = {
     SUMMER: "甲子園", SENBATSU: "甲子園", "national_autumn_championship": "神宮",
 }
 KOSHIEN_NAMES = {SUMMER: "夏", SENBATSU: "選抜"}
+REPUTATION_RANKS = "SABCDE"
+HIGH_REPUTATION = "SAB"
+MIN_RANK_SCHOOLS = 3
 # 夏の出場枠が2つの都道府県（独り勝ち・群雄割拠の数からは外す）
 TWO_SLOT_PREFECTURES = ("01", "13")
 STREAK_BANDS = ((2, 2, "2年"), (3, 4, "3〜4年"), (5, 9, "5〜9年"), (10, 999, "10年以上"))
@@ -297,7 +300,7 @@ def _ranks_within(values: dict[str, float], prefecture_of) -> dict[str, int]:
     return out
 
 
-def _spearman(pairs: list[tuple[int, int]]) -> float | None:
+def _spearman(pairs: list[tuple[float, float]]) -> float | None:
     if len(pairs) < 3:
         return None
     xs, ys = zip(*pairs)
@@ -321,6 +324,97 @@ def _average_ranks(values: dict[str, float]) -> dict[str, float]:
             ranks[key] = (i + j) / 2 + 1
         i = j + 1
     return ranks
+
+
+def prefecture_reputation(ranks: dict[str, str], members: dict[str, str],
+                          rates: dict[str, float], starters: dict[str, float]) -> dict:
+    """加盟校の評判と主力の強さを都道府県別に集計する。members は学校ID → 都道府県コード。"""
+    counts = defaultdict(Counter)
+    strengths = defaultdict(lambda: defaultdict(list))
+    for school, code in members.items():
+        rank = ranks.get(school)
+        counts[code]["members"] += 1
+        if rank and rank in REPUTATION_RANKS:
+            counts[code][rank] += 1
+            if school in starters:
+                strengths[code][rank].append(starters[school])
+    rows = {}
+    means = defaultdict(list)
+    b_means = []
+    shares = {}
+    for code, count in sorted(counts.items()):
+        high = sum(count[rank] for rank in HIGH_REPUTATION)
+        shares[code] = high / count["members"]
+        rank_strength = {}
+        for rank in REPUTATION_RANKS:
+            scores = strengths[code][rank]
+            if scores:
+                mean = statistics.mean(scores)
+                rank_strength[rank] = {"schools": len(scores), "mean": round(mean, 3)}
+                means[rank].append(mean)
+                if rank == "B" and len(scores) >= MIN_RANK_SCHOOLS:
+                    b_means.append(mean)
+        rows[code] = {
+            "members": count["members"], "strength": round(rates.get(code, 0.5), 4),
+            "high_count": high, "high_share": round(shares[code], 4),
+            "high_counts": {rank: count[rank] for rank in HIGH_REPUTATION},
+            "rank_strength": rank_strength,
+        }
+    rate_ranks = _average_ranks({code: rates.get(code, 0.5) for code in shares})
+    share_ranks = _average_ranks(shares)
+    correlation = _spearman([(rate_ranks[code], share_ranks[code]) for code in shares])
+    return {
+        "high_share_correlation": round(correlation, 3) if correlation is not None else None,
+        "rank_spread": {rank: {"prefectures": len(values), "stdev": round(statistics.pstdev(values), 3)}
+                        for rank, values in means.items() if len(values) >= 2},
+        "b_spread_min_three": {"prefectures": len(b_means),
+                               "stdev": round(statistics.pstdev(b_means), 3) if len(b_means) >= 2 else None},
+        "prefectures": rows,
+    }
+
+
+def prefecture_top_strength_gap(overall: dict[str, float], members: dict[str, str],
+                                historical_rates: dict[str, float]) -> float | None:
+    """史実の勝率の上位・下位10県で、それぞれの県の最強校の総合を平均した差。"""
+    if len(historical_rates) < 20:
+        return None
+    order = sorted(historical_rates, key=lambda code: (-historical_rates[code], code))
+    strongest = {}
+    for school, value in overall.items():
+        code = members.get(school)
+        if code:
+            strongest[code] = max(value, strongest.get(code, value))
+    if not all(code in strongest for code in order[:10] + order[-10:]):
+        return None
+    return round(statistics.mean(strongest[code] for code in order[:10])
+                 - statistics.mean(strongest[code] for code in order[-10:]), 3)
+
+
+def format_prefecture_reputation(report: dict, *, show_prefectures: bool) -> list[str]:
+    correlation = report["high_share_correlation"]
+    lines = ["  県の強さと評判S〜Bの割合の順位相関 "
+             + (f"{correlation:.3f}" if correlation is not None else "—")]
+    if (gap := report.get("historical_top_strength_gap")) is not None:
+        lines.append(f"  史実の上位・下位10県の最強校の総合の差 {gap:.2f}")
+    spread = report["rank_spread"]
+    if spread:
+        lines.append("  主力の強さの県平均の標準偏差："
+                     + "、".join(f"{rank} {spread[rank]['stdev']:.2f}（{spread[rank]['prefectures']:g}県）"
+                                 for rank in REPUTATION_RANKS if rank in spread and spread[rank]["stdev"] is not None))
+    b_spread = report["b_spread_min_three"]
+    if b_spread["stdev"] is not None:
+        lines.append(f"  Bの標準偏差（主力を測れたBが3校以上）：{b_spread['stdev']:.2f}"
+                     f"（{b_spread['prefectures']:g}県）")
+    if show_prefectures:
+        lines.append("  県コード 加盟校数 S/A/Bの校数 S〜Bの割合 県の強さ ランク別の主力平均（校数）")
+        for code, row in report["prefectures"].items():
+            counts = "/".join(f"{row['high_counts'][rank]:g}" for rank in HIGH_REPUTATION)
+            cells = row["rank_strength"]
+            scores = " ".join(f"{rank} {cells[rank]['mean']:.1f}（{cells[rank]['schools']:g}）"
+                              for rank in REPUTATION_RANKS if rank in cells)
+            lines.append(f"  {code} {row['members']:g}校 {counts} {row['high_share']:.1%} "
+                         f"{row['strength']:.3f} {scores}")
+    return lines
 
 
 def actual_prefecture_rates() -> dict[str, float]:

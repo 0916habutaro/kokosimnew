@@ -12,6 +12,7 @@
 - 個人成績の上位（打率・本塁打・防御率。規定は ``config/stats/player_rankings_v1.json``。
   少ない試合の選手で埋まらないよう、チームの試合数が ``--min-team-games`` 以上の選手だけ）
 - 3年の投手の球速の分布、能力ごとのSの人数（7月1日の名簿。7月1日がなければ最後の日）。
+- 7月1日の県ごとの評判S〜Bの校数と割合、その割合と県の強さの順位相関、ランク別の主力の強さ。
   学年ごとに、主な能力（野手はミート・長打・選球・走力・守備・肩、投手は制球・スタミナ・球威・奪三振）の
   A以上（80以上）を1つ以上・2つ以上持つ人数、3年のSの人数、投手の球速 145・150km/h以上の人数と最速
 - 夏の甲子園のベンチ入りの学年ごとの人数（8月31日。大会ごとに固定したベンチ入りから）
@@ -96,8 +97,9 @@ import tempfile
 import time
 
 from . import balance_export
-from .balance_power import (PowerTally, actual_metrics, format_power, merge_seeds, rank_map, rounds_left,
-                            total_rounds)
+from .balance_power import (PowerTally, actual_metrics, actual_prefecture_rates, format_power,
+                            format_prefecture_reputation, merge_seeds, prefecture_reputation,
+                            prefecture_top_strength_gap, rank_map, rounds_left, total_rounds)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = "summer_local_qualifier"
@@ -1516,21 +1518,35 @@ class _ExportWriters:
             self.close_year(state, past)
 
 
+def starter_strength(players, ace_id: str) -> float | None:
+    """主な能力の平均で野手上位8人とエースを測り、6対4で合わせる。"""
+    batters = sorted((sum(getattr(p, name) for name in MAIN_BATTER) / len(MAIN_BATTER)
+                      for p in players if p.primary_position != "P"), reverse=True)
+    ace = next((p for p in players if p.player_id == ace_id and p.primary_position == "P"), None)
+    if len(batters) < 8 or ace is None:
+        return None
+    pitching = sum(getattr(ace, name) for name in MAIN_PITCHER) / len(MAIN_PITCHER)
+    return 0.6 * sum(batters[:8]) / 8 + 0.4 * pitching
+
+
 def team_strengths(state):
-    """(年度, 種) → 学校 → チームの強さ（overall。画面と同じ ``SchoolAbilities``。9人に満たない学校は出さない）。"""
+    """(年度, 種) → 学校ごとの画面の総合と、主力の強さ。"""
     from .screen.school_views import SchoolAbilities
 
     weights = _load_json(ROOT / "config" / "screen" / "screen_v1.json")["school_overall_weights"]
     abilities = SchoolAbilities(ROOT / "config", weights, rosters=state.rosters)
 
-    def strengths(year: int, seed: int) -> dict[str, float]:
+    def strengths(year: int, seed: int) -> tuple[dict[str, float], dict[str, float]]:
         book = state.rosters
-        out = {}
+        overall, starters = {}, {}
         for school in book.school_ids:
             made = abilities.team(book.roster(year, school).players, year, seed)
             if made is not None:
-                out[school] = abilities.values(made[0])["overall"]
-        return out
+                team, players = made
+                overall[school] = abilities.values(team)["overall"]
+                if (value := starter_strength(players, team.pitching_staff.ace_player_id)) is not None:
+                    starters[school] = value
+        return overall, starters
     return strengths
 
 
@@ -1575,6 +1591,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     from .screen.player_records import union_partners
 
     repo = DataRepository(ROOT / "data")
+    members = {school: repo.team(school).prefecture_code for school in repo.school_to_program}
+    historical_rates = actual_prefecture_rates()
     tally = BalanceTally(competition_kinds(repo), summer_history(),
                          _load_json(ROOT / "config" / "stats" / "player_rankings_v1.json"),
                          min_team_games)
@@ -1587,6 +1605,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     hands = HandLookup()
     writers = _ExportWriters(seed, repo, exports or {})
     recruitment = {}
+    reputation_reports = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
@@ -1662,7 +1681,21 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                 if getattr(state, "reputation", None) is not None:
                     if strengths is None:
                         strengths = team_strengths(state)
-                    power.add_strength(today.year, state.reputation.values, strengths(today.year, seed))
+                    overall, starters = strengths(today.year, seed)
+                    power.add_strength(today.year, state.reputation.values, overall)
+                    prefectures = prefecture_reputation(power.ranks, members,
+                                                        state.reputation.prefecture_rates(), starters)
+                    if today.year == state.rosters.first_year:
+                        prefectures["historical_top_strength_gap"] = prefecture_top_strength_gap(
+                            overall, members, historical_rates)
+                        top_schools = defaultdict(list)
+                        ranked_members = members.keys() & state.reputation.values.keys()
+                        for school in sorted(ranked_members, key=lambda sid: (-state.reputation.values[sid], sid)):
+                            top = top_schools[members[school]]
+                            if len(top) < TOP:
+                                top.append({"school_id": school, "rank": power.ranks[school]})
+                        prefectures["top_schools"] = dict(top_schools)
+                    reputation_reports[today.year] = prefectures
                 last_snapshot = today.year
                 writers.snapshot(state, today.year, today, power.ranks)
             if today >= until:
@@ -1681,6 +1714,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     report.setdefault(state.rosters.first_year, {})["starting_position_coverage"] = position_coverage
     for year, totals in recruitment.items():
         report.setdefault(year, {})["recruitment"] = totals
+    for year, prefectures in reputation_reports.items():
+        report[year]["prefecture_reputation"] = prefectures
     report[POWER_KEY] = power_summary
     for year, scopes in situations.summary().items():
         if year in report:
@@ -1714,7 +1749,7 @@ def average(reports: list[dict]) -> dict:
         if all(isinstance(v, dict) for v in values):
             keys = set.intersection(*(set(v) for v in values))
             return {k: merge([v[k] for v in values]) for k in sorted(keys)
-                    if k not in ("leaders", "koshien_leaders")}
+                    if k not in ("leaders", "koshien_leaders", "top_schools")}
         if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
             return round(statistics.mean(values), 3)
         return None
@@ -1735,7 +1770,9 @@ def average(reports: list[dict]) -> dict:
 
 def format_report(seed_label: str, report: dict, actual: dict | None = None) -> str:
     lines = [f"== {seed_label}"]
-    for year, row in sorted((y, r) for y, r in report.items() if y != POWER_KEY):
+    years = sorted(y for y in report if y != POWER_KEY)
+    for year in years:
+        row = report[year]
         lines.append(f"-- {year}年度")
         if coverage := row.get("starting_position_coverage"):
             parts = []
@@ -2009,6 +2046,9 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                     for g in ("1", "2", "3")))
                 lines.append("  3年のS（主な能力）: " + " ".join(
                     f"{k}:{v}" for k, v in ro["s_third_main"].items()))
+        if prefectures := row.get("prefecture_reputation"):
+            lines.append("  都道府県別の評判と主力の強さ（7月1日）")
+            lines += format_prefecture_reputation(prefectures, show_prefectures=year == years[0])
         bench = row.get("koshien_bench")
         if bench:
             total = sum(bench.values())
