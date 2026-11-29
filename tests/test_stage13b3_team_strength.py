@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from game_core.abilities import PlayerAbilityGenerator
 from game_core.players import Player
@@ -156,6 +157,28 @@ class Stage13B3TeamStrengthTests(unittest.TestCase):
         lineup = self.generator.select_starting_lineup(players)
         self.assertEqual(starter_id, lineup.player_for_position("3B"))
         self.assertEqual(direct.player_id, lineup.player_for_position("1B"))
+
+    def test_missing_position_compares_selection_scores_after_the_aptitude_floor(self):
+        starters = self.snapshot.starting_lineup.starter_ids
+        better, weaker = [p for p in self.abilities if p.player_id not in starters and p.primary_position != "P"][:2]
+        players = []
+        for player in self.abilities:
+            if player.primary_position == "1B":
+                continue
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 55 if player == better else 56 if player == weaker else 20
+            players.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        original_score = self.generator._selection_score
+
+        def selection_score(player, position):
+            if position != "1B":
+                return original_score(player, position)
+            return 90 if player.player_id == better.player_id else 50
+
+        with patch.object(self.generator, "_selection_score", side_effect=selection_score):
+            lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(better.player_id, lineup.player_for_position("1B"))
 
     def test_lineup_pitcher_is_ace(self):
         self.assertEqual(
