@@ -32,16 +32,16 @@
   },
   "plate_appearance_model": {
     "base_probabilities": {
-      "strikeout": 0.18195161644132074,
+      "strikeout": 0.17895161644132074,
       "walk": 0.0695279796777907,
       "hit_by_pitch": 0.0098370385844454,
-      "single": 0.14564806727896257,
+      "single": 0.16164806727896258,
       "double": 0.05902223150667239,
       "triple": 0.005902223150667443,
       "home_run": 0.0025457874671299743,
       "reached_on_error": 0.05020794628251828,
       "fielder_choice": 0.018690373310446564,
-      "field_out": 0.45666673630004595
+      "field_out": 0.44366673630004595
     },
     "ability_effect_scale": {
       "strikeout": 0.032,
@@ -699,7 +699,7 @@
       "RF": 0.14
     },
     "infield_hit": {
-      "base": 0.089,
+      "base": 0.091,
       "per_speed_point": 0.0024,
       "per_skill_point": 0.0015,
       "max": 0.22,
