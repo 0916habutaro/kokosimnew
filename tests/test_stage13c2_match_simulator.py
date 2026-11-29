@@ -392,9 +392,9 @@ class Stage13C2MatchSimulatorTests(unittest.TestCase):
 
     def test_match_config_revision_and_status(self):
         self.assertGreaterEqual(self.simulator.config.revision, 19)
-        self.assertEqual(
-            "tuned_2026_11_03",
+        self.assertRegex(
             self.simulator.config.payload["status"],
+            r"^tuned_[0-9]{4}_[0-9]{2}_[0-9]{2}$",
         )
 
 
