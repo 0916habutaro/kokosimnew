@@ -1178,6 +1178,7 @@ class SituationCounter:
         self.pressure = defaultdict(lambda: defaultdict(lambda: [0, 0]))  # 年度 → (場面, 帯) → [打数, 安打]
         self.pressed = False
         self.fielding = defaultdict(Counter)  # 年度 → 守備位置・帯ごとの打球・単打・失策
+        self.hits = defaultdict(Counter)  # 年度・大会区分 → 安打と内野安打
         self.blowout = defaultdict(Counter)   # 年度 → 大差で勝っている側の打席・作戦・盗塁の試み
 
     @contextmanager
@@ -1223,7 +1224,18 @@ class SituationCounter:
         def watched_simulate(sim, match_input, *args, **kwargs):
             counter.year = match_input.reference_year
             counter.kind = counter.kind_of(match_input.competition_id)
-            return simulate(sim, match_input, *args, **kwargs)
+            result = simulate(sim, match_input, *args, **kwargs)
+            hits = 0
+            infield_hits = 0
+            for event in result.events:
+                if event.event_type in HITS:
+                    hits += 1
+                    infield_hits += any(key == "infield_hit" for key, _ in event.metadata)
+            for scope in ("all", "koshien") if counter.kind == KOSHIEN else ("all",):
+                row = counter.hits[(counter.year, scope)]
+                row["hits"] += hits
+                row["infield_hits"] += infield_hits
+            return result
 
         def watched_choose(sim, *, bases, outs, **kwargs):
             tactic = choose(sim, bases=bases, outs=outs, **kwargs)
@@ -1273,6 +1285,10 @@ class SituationCounter:
         out = defaultdict(dict)
         for year, row in self.steals.items():
             out[year]["steals"] = dict(sorted(row.items()))
+        for (year, scope), row in self.hits.items():
+            out[year].setdefault("infield_hits", {})[scope] = {
+                **row, "share": round(row["infield_hits"] / row["hits"], 4) if row["hits"] else 0.0,
+            }
         for year, row in self.fielding.items():
             total_errors = row["all:error"]
             out[year]["fielding"] = {
@@ -1579,6 +1595,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                 report[year]["composure"] = extra["composure"]
             if "fielding" in extra:
                 report[year]["fielding"] = extra["fielding"]
+            if "infield_hits" in extra:
+                report[year]["infield_hits"] = extra["infield_hits"]
             if "blowout" in extra:
                 report[year]["blowout"] = extra["blowout"]
     return report
@@ -1634,6 +1652,11 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             lines.append(f"  夏の甲子園 1試合あたり（{kp['games']}試合）: 本塁打 {kp['home_runs']} / 盗塁 {kp['stolen_bases']}"
                          f" / 犠打 {kp['sacrifice_bunts']} / 失策 {kp['errors']} / 四死球 {kp['walks_hbp']}"
                          f" / 三振 {kp['strikeouts']} / 打率 {kp['batting_average']} / 出塁率 {kp['on_base']}")
+        if row.get("infield_hits"):
+            cells = row["infield_hits"]
+            lines.append("  内野安打（安打のうち） " + " / ".join(
+                f"{label} {cells[scope]['infield_hits']:g}／{cells[scope]['hits']:g}（{cells[scope]['share']:.1%}）"
+                for scope, label in (("all", "全試合"), ("koshien", "夏の甲子園")) if scope in cells))
         kst = row.get("koshien_starters")
         if kst:
             lines.append(f"  夏の甲子園 先発 {kst['starts']}: 平均 {kst['pitches_mean']}球 / 完投 {kst['complete_game_share']:.1%}")
@@ -1860,7 +1883,13 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
 
 ABILITY_TABLE_LEVELS = (30, 50, 80, 95)
 ABILITY_TABLE_BATTER = ("contact", "power", "plate_discipline", "strikeout_resistance", "speed")
-ABILITY_TABLE_PITCHER = ("velocity_kmh", "stuff", "control", "strikeout")
+ABILITY_TABLE_PITCHER = ("velocity_kmh", "stuff", "control", "strikeout", "groundball")
+TEAM_DEFENSE_LABEL = "守備（チームの守備力）"
+RUN_VALUES = {
+    "walk": 0.30, "hit_by_pitch": 0.32, "single": 0.45, "double": 0.75, "triple": 1.05,
+    "home_run": 1.40, "reached_on_error": 0.45, "field_out": -0.26, "strikeout": -0.28,
+    "fielder_choice": -0.25,
+}
 
 
 def _ability_table_simulator():
@@ -1881,12 +1910,18 @@ def _plate_appearance_rates(sim, batter, pitcher, defense=50.0):
     weights = sim._event_weights(batter, pitcher, defense)
     total = sum(weights.values())
     pa = {key: value / total for key, value in weights.items()}
+    # 守備の値が50でそろった相手に対する内野安打への振り替え。
+    infield_hit = (pa["field_out"] * sim._ground_share(batter, pitcher)
+                   * sim._infield_hit_probability(batter.speed, 50.0))
+    pa["field_out"] -= infield_hit
+    pa["single"] += infield_hit
     walks = pa["walk"] + pa["hit_by_pitch"]
     at_bats = 1.0 - walks - pa.get("sacrifice_fly", 0)
     hits = sum(pa[key] for key in ("single", "double", "triple", "home_run"))
     bases = pa["single"] + 2 * pa["double"] + 3 * pa["triple"] + 4 * pa["home_run"]
     return {"strikeout": pa["strikeout"], "walk": walks, "average": hits / at_bats,
-            "slugging": bases / at_bats, "home_run": pa["home_run"]}
+            "slugging": bases / at_bats, "home_run": pa["home_run"],
+            "run_value": sum(pa[key] * value for key, value in RUN_VALUES.items())}
 
 
 def ability_table() -> dict:
@@ -1901,7 +1936,7 @@ def ability_table() -> dict:
 
     def rates(b, p, defense=50.0):
         return {key: round(rate, 4 if key == "home_run" else 3)
-                for key, rate in _plate_appearance_rates(sim, b, p, defense).items()}
+                for key, rate in _plate_appearance_rates(sim, b, p, defense).items() if key != "run_value"}
 
     out = {}
     for key in ABILITY_TABLE_BATTER:
@@ -1909,8 +1944,29 @@ def ability_table() -> dict:
     for key in ABILITY_TABLE_PITCHER:
         levels = {30: 125, 50: 140, 80: 150, 95: 155} if key == "velocity_kmh" else {lv: lv for lv in ABILITY_TABLE_LEVELS}
         out[f"投手 {key}"] = {lv: rates(batter, replace(pitcher, **{key: value})) for lv, value in levels.items()}
-    out["守備（チームの守備力）"] = {lv: rates(batter, pitcher, float(lv)) for lv in ABILITY_TABLE_LEVELS}
+    out[TEAM_DEFENSE_LABEL] = {lv: rates(batter, pitcher, float(lv)) for lv in ABILITY_TABLE_LEVELS}
     return out
+
+
+def ability_run_values() -> dict[str, float]:
+    """1打席の得点の価値の差。能力50・球速128km/hから1項目だけ10点（球速は5km/h）上げる。"""
+    from dataclasses import replace
+
+    sim = _ability_table_simulator()
+    batter = _neutral_player()
+    pitcher = replace(batter, velocity_kmh=128)
+    base = _plate_appearance_rates(sim, batter, pitcher)["run_value"]
+    changes = {
+        f"打者 {key}": _plate_appearance_rates(sim, replace(batter, **{key: 60}), pitcher)["run_value"] - base
+        for key in ABILITY_TABLE_BATTER
+    }
+    for key in ABILITY_TABLE_PITCHER:
+        value = 133 if key == "velocity_kmh" else 60
+        changes[f"投手 {key}"] = (
+            _plate_appearance_rates(sim, batter, replace(pitcher, **{key: value}))["run_value"] - base
+        )
+    changes[TEAM_DEFENSE_LABEL] = _plate_appearance_rates(sim, batter, pitcher, 60.0)["run_value"] - base
+    return changes
 
 
 ACE_TABLE_SEED = 20261022
@@ -2005,10 +2061,11 @@ def _neutral_player():
     return PlayerAbilitySnapshot(**values)
 
 
-def format_ability_table(table: dict) -> str:
+def format_ability_table(table: dict, run_values: dict[str, float]) -> str:
     lines = ["能力ごとの効き（相手は全部50。三振・四死球は打席あたり、打率・長打率は打数あたり、本塁打は打席あたり）"]
+    lines.append("得点の価値の差は1打席あたり。基準は能力50・球速128km/h。能力を10点（球速は5km/h）上げる。")
     for name, by_level in table.items():
-        lines.append(f"  {name}: " + " / ".join(
+        lines.append(f"  {name}　得点の価値の差 {run_values[name]:+.4f}: " + " / ".join(
             f"{lv}→三振{r['strikeout']:.3f} 四死球{r['walk']:.3f} 打率{r['average']:.3f} 長打率{r['slugging']:.3f} "
             f"本塁打{r['home_run']:.4f}" for lv, r in by_level.items()))
     return "\n".join(lines)
@@ -2047,7 +2104,7 @@ def main(argv=None) -> int:
     parser.add_argument("--only", help="--compare の Markdown に出す区分（カンマ区切り。例：§11,大差,強豪の続き方）")
     args = parser.parse_args(argv)
     if args.ability_table:
-        print(format_ability_table(ability_table()), flush=True)
+        print(format_ability_table(ability_table(), ability_run_values()), flush=True)
         print(f"エース対3年生野手の能力別中央値（新規開始の種 {ACE_TABLE_SEED}、守備力60、投手評価の分位点±0.5ポイント）")
         for label, row in ace_ability_table(*_starting_roster_ace_matchups()).items():
             print(f"  {label}　三振 {row['strikeout']:.1%}　四死球 {row['walk']:.1%}　被打率 {row['average']:.3f}")

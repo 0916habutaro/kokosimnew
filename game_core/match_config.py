@@ -182,6 +182,15 @@ def validate_match_simulation_config(document: ConfigDocument) -> None:
             raise ValueError(
                 f"match simulation: ability effect {key} must be >= 0"
             )
+    batting = model.get("batting")
+    if (not isinstance(batting, dict) or not _probability(batting.get("contact_scale"))
+            or not _probability(batting.get("extra_base_power_share"))
+            or not _number(batting.get("home_run_power_scale")) or batting["home_run_power_scale"] <= 0
+            or not _probability(batting.get("home_run_upper_tail_rate"))
+            or not _number(batting.get("contact_pivot")) or not 1 <= batting["contact_pivot"] <= 100
+            or not _probability(batting.get("max_walk_hbp_share"))
+            or not 0 < batting["max_walk_hbp_share"] < 1):
+        raise ValueError("match simulation: invalid plate_appearance_model.batting")
     floor = model.get("probability_floor")
     if (
         not isinstance(floor, (int, float))
@@ -555,6 +564,14 @@ def _validate_fielding(rule) -> None:
                 "max_multiplier", "advance_points_per_arm_point", "double_play_per_arm_point"))
             and float(rule["min_multiplier"]) <= 1.0 <= float(rule["max_multiplier"])):
         raise ValueError("match simulation: invalid fielding values")
+    infield_hit = rule.get("infield_hit")
+    if (not isinstance(infield_hit, dict)
+            or not _probability(infield_hit.get("base")) or not _probability(infield_hit.get("max"))
+            or infield_hit["base"] > infield_hit["max"]
+            or not all(_number(infield_hit.get(key)) and infield_hit[key] >= 0
+                       for key in ("per_speed_point", "per_skill_point"))
+            or not shares(infield_hit.get("skill_weights"), ("fielding", "throwing", "position_aptitude", "speed"))):
+        raise ValueError("match simulation: invalid fielding.infield_hit")
 
 
 def _validate_substitutions(subs) -> None:

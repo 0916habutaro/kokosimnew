@@ -48,8 +48,10 @@ class PitcherEffectTests(unittest.TestCase):
         self.assertLess(strong["home_run"], weak["home_run"])
         self.assertLess(strong["double"], weak["double"])
         self.assertGreater(strong["field_out"], weak["field_out"])
-        # 三振への効きは小さい（球速・変化球の質・奪三振の役割）
-        self.assertLess(abs(strong["strikeout"] - weak["strikeout"]), 0.01)
+        # 死球の重みを基準にし、長打・凡退の変化による正規化の影響を除いて比べる。
+        weak_strikeouts = weak["strikeout"] / weak["hit_by_pitch"]
+        strong_strikeouts = strong["strikeout"] / strong["hit_by_pitch"]
+        self.assertAlmostEqual(1.0, strong_strikeouts / weak_strikeouts, delta=0.15)
 
     def test_pitch_quality_adds_swinging_strikeouts(self):
         weak = self.weights(pitch_repertoire=self.pitches_with(quality=30))

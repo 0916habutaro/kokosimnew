@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from game_core.match_contract import validate_match_simulation_result
 from game_core.match_simulator import MatchSimulator, _Fielded, validate_run_accounting
@@ -102,6 +103,27 @@ class FieldingDecisionTests(unittest.TestCase):
         base = self.sim._double_play_probability(float(self.right.speed), 50.0)
         self.assertEqual("ground_out", dp(0.0, base + 0.01))
         self.assertEqual("double_play", dp(0.05, base + 0.01))
+
+    def test_infield_hit_depends_on_batter_speed_and_fielder_throwing(self):
+        fielder = self.by_position.get("3B", self.by_position["SS"])
+        weak = self.sim._fielding_profile(*self.alignment(**{"3B": replace(fielder, throwing=15)}))
+        strong = self.sim._fielding_profile(*self.alignment(**{"3B": replace(fielder, throwing=95)}))
+        speed = 60
+        weak_chance = self.sim._infield_hit_probability(speed, weak.players["3B"][4])
+        strong_chance = self.sim._infield_hit_probability(speed, strong.players["3B"][4])
+        self.assertLess(strong_chance, weak_chance)
+        roll = (weak_chance + strong_chance) / 2
+        weights = {"field_out": 0.8, "single": 0.2}
+
+        for profile, batter_speed, expected in ((weak, speed, "single"), (strong, speed, "field_out"),
+                                                (weak, 30, "field_out"), (strong, 90, "single")):
+            with self.subTest(speed=batter_speed, expected=expected):
+                event, fielder = self.sim._field_ball(
+                    "field_out", weights=weights, batter=replace(self.right, speed=batter_speed),
+                    pitcher=self.pitcher, profile=profile, rng=_Rolls(0.0, 0.0, 0.0, 0.99, roll),
+                )
+                self.assertEqual(expected, event)
+                self.assertEqual(expected == "single", fielder.infield_hit)
         # ライナーの凡退は犠飛にしない
         self.assertEqual("fly_out", self.sim._classify_out(
             "field_out", [None, None, "R3"], 0, self.right, _Rolls(0.0), self.pitcher, 50.0, "line"))
@@ -117,7 +139,7 @@ class _FixedFielder(accounting._ScriptedSimulator):
     def _field_ball(self, event_type, *, weights, batter, pitcher, profile, rng):
         if event_type not in ("single", "double", "triple", "field_out", "reached_on_error"):
             return event_type, None
-        player_id, skill, _, aptitude = profile.players[self.position]
+        player_id, skill, _, aptitude, _ = profile.players[self.position]
         return event_type, _Fielded(self.position, player_id, "ground", skill, aptitude, 0.0, self.arm_gap)
 
     def _apply_event(self, **kwargs):
@@ -181,6 +203,35 @@ class ErrorChargeTests(unittest.TestCase):
         advance = MatchSimulator()._advance_probability
         self.assertLess(advance(base_probability=0.6, runner=runner, defense_strength=base + 6.0),
                         advance(base_probability=0.6, runner=runner, defense_strength=base))
+
+    def test_infield_hit_is_recorded_as_a_single_by_the_game_and_report(self):
+        from phase2_engine.balance_report import SituationCounter
+
+        sim = MatchSimulator()
+        outcomes = iter(("field_out", "field_out", "home_run"))
+        counter = SituationCounter(lambda _: "national_championship")
+        with (
+            counter.watching(),
+            patch.object(sim, "_weighted_choice", side_effect=lambda *_: next(outcomes, "strikeout")),
+            patch.object(sim, "_ball_type", return_value="ground"),
+            patch.object(sim, "_fielded_event", return_value="field_out"),
+            patch.object(sim, "_infield_hit_probability", return_value=1.0),
+            patch.object(sim, "_choose_tactic", return_value=None),
+            patch.object(sim, "_attempt_steal", return_value=None),
+            patch.object(sim, "_wild_pitch_or_passed_ball", return_value=None),
+        ):
+            result = sim.simulate(self.match())
+        first, second = result.events[:2]
+        for event in (first, second):
+            self.assertEqual("single", event.event_type)
+            self.assertIn("infield_hit", dict(event.metadata))
+            totals = next(row for row in result.batter_stats if row.player_id == event.batter_id)
+            self.assertEqual(1, totals.singles)
+        self.assertEqual([second.batter_id, first.batter_id, ""],
+                         dict(second.metadata)["bases_after"].split("|"))
+        counts = counter.play_summary()[2026]["infield_hits"]
+        for scope in ("all", "koshien"):
+            self.assertEqual((2, 3), (counts[scope]["infield_hits"], counts[scope]["hits"]))
 
 
 class StrictReplayAndReuseTests(unittest.TestCase):
