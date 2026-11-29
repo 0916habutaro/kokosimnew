@@ -39,7 +39,9 @@ class PitcherEffectTests(unittest.TestCase):
         slow, fast = self.weights(velocity_kmh=130), self.weights(velocity_kmh=150)
         self.assertGreater(fast["strikeout"], slow["strikeout"] + 0.02)
         self.assertLess(fast["single"], slow["single"])
-        self.assertAlmostEqual(fast["home_run"], slow["home_run"], delta=slow["home_run"] * 0.1)
+        # 球速で三振が増えると正規化で他の割合も動く。球速に依存しない死球と比べる。
+        self.assertAlmostEqual(fast["home_run"] / fast["hit_by_pitch"],
+                               slow["home_run"] / slow["hit_by_pitch"])
 
     def test_stuff_weakens_contact_rather_than_adding_strikeouts(self):
         weak, strong = self.weights(stuff=30), self.weights(stuff=80)
@@ -78,9 +80,14 @@ class PitcherEffectTests(unittest.TestCase):
         self.assertLess(control(heavy), control(light))
         self.assertLess(control(light), 60)
 
-    def test_strikeout_ability_still_drives_strikeouts(self):
-        self.assertGreater(self.weights(strikeout=80)["strikeout"],
-                           self.weights(strikeout=30)["strikeout"] + 0.1)
+    def test_velocity_and_strikeout_ability_have_comparable_effects(self):
+        base = self.weights(velocity_kmh=140)["strikeout"]
+        velocity_gain = self.weights(velocity_kmh=155)["strikeout"] - base
+        ability_gain = self.weights(velocity_kmh=140, strikeout=80)["strikeout"] - base
+        self.assertGreater(velocity_gain, 0.02)
+        self.assertGreater(ability_gain, 0.02)
+        self.assertGreaterEqual(velocity_gain, ability_gain)
+        self.assertAlmostEqual(velocity_gain, ability_gain, delta=0.02)
 
 
 if __name__ == "__main__":

@@ -351,6 +351,34 @@ class PlatoonAndAbilityTableTests(unittest.TestCase):
         self.assertGreater(table["投手 strikeout"][95]["strikeout"], table["投手 strikeout"][50]["strikeout"])
         self.assertLess(table["投手 control"][95]["walk"], table["投手 control"][30]["walk"])
 
+    def test_ace_table_uses_one_pitcher_per_school_and_third_year_fielders(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+
+        from phase2_engine.balance_report import _ace_matchups, _neutral_player, ace_ability_table
+
+        neutral = _neutral_player()
+        schools = {}
+        for index, stuff in enumerate((50, 60, 70, 80)):
+            school = f"FAKE-{index}"
+            players = (
+                replace(neutral, player_id=f"{school}-P1", school_id=school, stuff=stuff),
+                replace(neutral, player_id=f"{school}-P2", school_id=school, stuff=30),
+                replace(neutral, primary_position="1B", academic_year=3, contact=40 + index * 2),
+                replace(neutral, primary_position="1B", academic_year=2, contact=90),
+            )
+            schools[school] = SimpleNamespace(players=players)
+        book = SimpleNamespace(first_year=2026, school_ids=tuple(schools),
+                               roster=lambda year, school: schools[school],
+                               base_ability=lambda player: player)
+
+        batter, samples = _ace_matchups(book)
+        self.assertEqual(batter.contact, 43)
+        self.assertEqual([60, 70], [player.stuff for player in samples["中央値"]])
+        self.assertEqual([80], [player.stuff for player in samples["上位1%の境界"]])
+        rates = ace_ability_table(batter, samples)
+        self.assertLess(rates["上位1%の境界"]["average"], rates["中央値"]["average"])
+
 
 class SituationCounterTests(unittest.TestCase):
     def test_counts_tactics_by_situation_and_restores_the_simulator(self):

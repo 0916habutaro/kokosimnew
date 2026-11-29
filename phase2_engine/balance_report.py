@@ -73,7 +73,7 @@
   ``--compare 前.json 後.json``（試合は進めず、指標ごとの前・後・差・実際を Markdown の表で出す。
   ``--csv`` で compare.csv、``--only`` で区分を絞る）
 - ``--ability-table``：打者・守備・投手が全部50の相手に、能力を30・80・95にしたときの三振・四球・打率・長打率・本塁打
-  （打席の結果の重みから計算する。試合は進めない）
+  と、新規開始時の名簿を使ったエースの成績（どちらも打席の結果の重みから計算する）
 """
 from __future__ import annotations
 
@@ -1863,15 +1863,10 @@ ABILITY_TABLE_BATTER = ("contact", "power", "plate_discipline", "strikeout_resis
 ABILITY_TABLE_PITCHER = ("velocity_kmh", "stuff", "control", "strikeout")
 
 
-def ability_table() -> dict:
-    """打者・守備・投手が全部50（球速は140km/h）の相手に、1つの能力だけを変えたときの打席の結果の割合。
-
-    打席の結果の重みから計算する（左右の差・疲れ・度胸・作戦・守った選手の効きは入れない）。"""
-    from dataclasses import replace
+def _ability_table_simulator():
+    import copy
 
     from game_core.match_simulator import MatchSimulator
-
-    import copy
 
     sim = MatchSimulator()
     # 左右の差を入れない（同じ側・逆の側の点を0にした写しで計算する）
@@ -1879,20 +1874,34 @@ def ability_table() -> dict:
     platoon = sim.params["platoon"]
     platoon["same_side_points"] = {side: 0 for side in platoon["same_side_points"]}
     platoon["opposite_side_points"] = 0
+    return sim
+
+
+def _plate_appearance_rates(sim, batter, pitcher, defense=50.0):
+    weights = sim._event_weights(batter, pitcher, defense)
+    total = sum(weights.values())
+    pa = {key: value / total for key, value in weights.items()}
+    walks = pa["walk"] + pa["hit_by_pitch"]
+    at_bats = 1.0 - walks - pa.get("sacrifice_fly", 0)
+    hits = sum(pa[key] for key in ("single", "double", "triple", "home_run"))
+    bases = pa["single"] + 2 * pa["double"] + 3 * pa["triple"] + 4 * pa["home_run"]
+    return {"strikeout": pa["strikeout"], "walk": walks, "average": hits / at_bats,
+            "slugging": bases / at_bats, "home_run": pa["home_run"]}
+
+
+def ability_table() -> dict:
+    """打者・守備・投手が全部50（球速は140km/h）の相手に、1つの能力だけを変えたときの打席の結果の割合。
+
+    打席の結果の重みから計算する（左右の差・疲れ・度胸・作戦・守った選手の効きは入れない）。"""
+    from dataclasses import replace
+
+    sim = _ability_table_simulator()
     base = _neutral_player()
     batter, pitcher = replace(base, bats="R"), replace(base, throws="L", bats="L")
 
     def rates(b, p, defense=50.0):
-        w = sim._event_weights(b, p, defense)
-        total = sum(w.values())
-        pa = {k: v / total for k, v in w.items()}
-        walks = pa.get("walk", 0) + pa.get("hit_by_pitch", 0)
-        at_bats = 1.0 - walks - pa.get("sacrifice_fly", 0)
-        hits = sum(pa.get(k, 0) for k in ("single", "double", "triple", "home_run"))
-        bases = pa.get("single", 0) + 2 * pa.get("double", 0) + 3 * pa.get("triple", 0) + 4 * pa.get("home_run", 0)
-        return {"strikeout": round(pa.get("strikeout", 0), 3), "walk": round(walks, 3),
-                "average": round(hits / at_bats, 3), "slugging": round(bases / at_bats, 3),
-                "home_run": round(pa.get("home_run", 0), 4)}
+        return {key: round(rate, 4 if key == "home_run" else 3)
+                for key, rate in _plate_appearance_rates(sim, b, p, defense).items()}
 
     out = {}
     for key in ABILITY_TABLE_BATTER:
@@ -1902,6 +1911,71 @@ def ability_table() -> dict:
         out[f"投手 {key}"] = {lv: rates(batter, replace(pitcher, **{key: value})) for lv, value in levels.items()}
     out["守備（チームの守備力）"] = {lv: rates(batter, pitcher, float(lv)) for lv in ABILITY_TABLE_LEVELS}
     return out
+
+
+ACE_TABLE_SEED = 20261022
+ACE_TABLE_PERCENTILES = (("中央値", 0.50), ("上位10%の境界", 0.90), ("上位1%の境界", 0.99))
+
+
+def _ace_matchups(book):
+    from dataclasses import replace
+
+    from game_core.team_strength import TeamStrengthGenerator
+
+    team = TeamStrengthGenerator(ROOT / "config" / "abilities")
+    year = book.first_year
+    batting = {key: [] for key in ABILITY_TABLE_BATTER}
+    aces = []
+    for school_id in book.school_ids:
+        players = book.roster(year, school_id).players
+        pitchers = []
+        for player in players:
+            if player.primary_position == "P":
+                pitchers.append(book.base_ability(player))
+            elif player.academic_year == 3:
+                snapshot = book.base_ability(player)
+                for key, values in batting.items():
+                    values.append(getattr(snapshot, key))
+        if pitchers:
+            rated = [(team._pitcher_quality(pitcher), pitcher) for pitcher in pitchers]
+            aces.append(min(rated, key=lambda row: (-row[0], row[1].player_id)))
+    aces.sort(key=lambda row: (row[0], row[1].player_id))
+    batter = replace(_neutral_player(), primary_position="1B",
+                     **{key: statistics.median(values) for key, values in batting.items()})
+    # 1パーセント幅で平均し、境界にいる選手1人の能力のばらつきに左右されにくくする。
+    samples = {}
+    count = len(aces)
+    for label, percentile in ACE_TABLE_PERCENTILES:
+        first = int(count * (percentile - 0.005))
+        last = max(first + 1, math.ceil(count * (percentile + 0.005)))
+        samples[label] = [replace(pitcher, platoon_trait=None) for _, pitcher in aces[first:last]]
+    return batter, samples
+
+
+def ace_ability_table(batter, samples) -> dict:
+    sim = _ability_table_simulator()
+    result = {}
+    for label, pitchers in samples.items():
+        rates = [_plate_appearance_rates(sim, batter, pitcher, defense=60.0) for pitcher in pitchers]
+        result[label] = {key: statistics.mean(row[key] for row in rates)
+                         for key in ("strikeout", "walk", "average")}
+    return result
+
+
+def _starting_roster_ace_matchups():
+    from game_core.annual_reputation import AnnualReputation
+    from game_core.coaches import CoachBook
+    from game_core.live_members import new_roster_book
+
+    from .repository import DataRepository
+
+    repo = DataRepository(ROOT / "data")
+    book = new_roster_book(repo, ACE_TABLE_SEED)
+    book.reputation = AnnualReputation(ROOT, ACE_TABLE_SEED)
+    book.coaches = CoachBook.generate(ROOT, (repo.team(sid) for sid in repo.schools),
+                                      ACE_TABLE_SEED, first_year=book.first_year)
+    book.build_rosters(book.first_year)
+    return _ace_matchups(book)
 
 
 def _neutral_player():
@@ -1973,7 +2047,10 @@ def main(argv=None) -> int:
     parser.add_argument("--only", help="--compare の Markdown に出す区分（カンマ区切り。例：§11,大差,強豪の続き方）")
     args = parser.parse_args(argv)
     if args.ability_table:
-        print(format_ability_table(ability_table()))
+        print(format_ability_table(ability_table()), flush=True)
+        print(f"エース対3年生野手の能力別中央値（新規開始の種 {ACE_TABLE_SEED}、守備力60、投手評価の分位点±0.5ポイント）")
+        for label, row in ace_ability_table(*_starting_roster_ace_matchups()).items():
+            print(f"  {label}　三振 {row['strikeout']:.1%}　四死球 {row['walk']:.1%}　被打率 {row['average']:.3f}")
         return 0
     if args.compare:
         only = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None

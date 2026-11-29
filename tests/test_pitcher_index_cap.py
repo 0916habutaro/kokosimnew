@@ -23,8 +23,8 @@ class PitcherIndexCapTests(unittest.TestCase):
         plain.params["pitcher_effects"]["index_soft_cap"] = {}
         caps = capped.params["pitcher_effects"]["index_soft_cap"]
         self.assertTrue(caps)
-        ordinary = dict(velocity_kmh=126, stuff=52, control=55, groundball=50)
-        ace = dict(velocity_kmh=148, stuff=95, control=80, groundball=80)
+        ordinary = dict(velocity_kmh=126, stuff=52, control=55, groundball=50, strikeout=50)
+        ace = dict(velocity_kmh=148, stuff=95, control=80, groundball=80, strikeout=90)
         for outcome, cap in caps.items():
             knee, rate = float(cap["knee"]), float(cap["rate"])
             low = self.indexes(plain, **ordinary)[outcome]

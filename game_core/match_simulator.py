@@ -793,6 +793,7 @@ class MatchSimulator:
                          (float(velocity) - float(rule["velocity_center"])) * float(rule["points_per_kmh"])),
             "stuff": float(pitcher.stuff or 50) - 50.0,
             "pitch_quality": self._pitch_quality(pitcher) - 50.0,
+            "strikeout": float(pitcher.strikeout or 50) - 50.0,
             "groundball": float(pitcher.groundball or 50) - 50.0,
             "control_low": min(0.0, self._effective_control(pitcher) - float(rule["control_pivot"])),
         }
@@ -868,15 +869,10 @@ class MatchSimulator:
 
         index = self._pitcher_indexes(pitcher)
         p_control = self._effective_control(pitcher)
-        p_strikeout = float(pitcher.strikeout or 50)
-
         so_exp = (
-            (p_strikeout - float(batter.strikeout_resistance))
-            * float(scale["strikeout"])
-            + (index["whiff"] - float(batter.contact))
-            * float(scale["strikeout"])
-            * 0.45
-        )
+            (index["whiff"] - float(batter.strikeout_resistance))
+            + (50.0 - float(batter.contact)) * 0.45
+        ) * float(scale["strikeout"])
         walk_exp = (
             float(batter.plate_discipline) - p_control
         ) * float(scale["walk"])
