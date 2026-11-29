@@ -109,8 +109,8 @@ class FieldingDecisionTests(unittest.TestCase):
         weak = self.sim._fielding_profile(*self.alignment(**{"3B": replace(fielder, throwing=15)}))
         strong = self.sim._fielding_profile(*self.alignment(**{"3B": replace(fielder, throwing=95)}))
         speed = 60
-        weak_chance = self.sim._infield_hit_probability(speed, weak.players["3B"][4])
-        strong_chance = self.sim._infield_hit_probability(speed, strong.players["3B"][4])
+        weak_chance = self.sim._infield_hit_probability(speed, weak.players["3B"][1])
+        strong_chance = self.sim._infield_hit_probability(speed, strong.players["3B"][1])
         self.assertLess(strong_chance, weak_chance)
         roll = (weak_chance + strong_chance) / 2
         weights = {"field_out": 0.8, "single": 0.2}
@@ -128,6 +128,29 @@ class FieldingDecisionTests(unittest.TestCase):
         self.assertEqual("fly_out", self.sim._classify_out(
             "field_out", [None, None, "R3"], 0, self.right, _Rolls(0.0), self.pitcher, 50.0, "line"))
 
+    def test_infielder_throwing_reduces_errors(self):
+        fielder = self.by_position.get("3B", self.by_position["SS"])
+        weak, strong = (
+            self.sim._fielding_profile(*self.alignment(**{"3B": replace(fielder, throwing=value)}))
+            for value in (15, 95)
+        )
+        rate = self.sim.params["fielding"]["error_log_per_point"]
+        weak_multiplier, strong_multiplier = (
+            self.sim._fielding_multiplier(profile.players["3B"][1] - profile.skill_reference, rate)
+            for profile in (weak, strong)
+        )
+        self.assertGreater(weak_multiplier, strong_multiplier)
+        roll = (min(1.0, weak_multiplier) + strong_multiplier) / 2
+        weights = {"field_out": 0.98, "reached_on_error": 0.02}
+        for profile, expected in ((weak, "reached_on_error"), (strong, "field_out")):
+            with self.subTest(expected=expected):
+                event, fielded = self.sim._field_ball(
+                    "reached_on_error", weights=weights, batter=self.right, pitcher=self.pitcher,
+                    profile=profile, rng=_Rolls(0.0, 0.0, 0.0, roll),
+                )
+                self.assertEqual("3B", fielded.position)
+                self.assertEqual(expected, event)
+
 
 class _FixedFielder(accounting._ScriptedSimulator):
     """打球はいつも同じ守備位置へ。守った選手で結果は変えない（試験用の打席列のまま）。"""
@@ -139,7 +162,7 @@ class _FixedFielder(accounting._ScriptedSimulator):
     def _field_ball(self, event_type, *, weights, batter, pitcher, profile, rng):
         if event_type not in ("single", "double", "triple", "field_out", "reached_on_error"):
             return event_type, None
-        player_id, skill, _, aptitude, _ = profile.players[self.position]
+        player_id, skill, _, aptitude = profile.players[self.position]
         return event_type, _Fielded(self.position, player_id, "ground", skill, aptitude, 0.0, self.arm_gap)
 
     def _apply_event(self, **kwargs):

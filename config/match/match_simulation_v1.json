@@ -1,6 +1,6 @@
 {
   "config_id": "match_simulation_v1",
-  "revision": 25,
+  "revision": 26,
   "status": "tuned_2026_11_29",
   "description_ja": "能力ベースの試合モデル（打席結果・走者進塁・投手運用）。能力の効きと球数は従来の調整を維持（game_definition.md §11）。打席の基準重みは新基準バット導入後の夏甲子園（2024〜2026年の本塁打7・10・8本）と全国進行の得点・コールドを比較して調整。本塁打0.0025・単打0.195・二塁打0.060、他はrevision 5の相対重みを使い、合計1に正規化した。抽選時には能力補正後に再び正規化する。 先発の継投判断は完投可能性・スタミナ差・失点・球数制限と全国進行を比較して調整。 能力の効き（ability_effect_scale）は、入部品質を選手ごとの素質に変えて学校の強さの差が縮んだ分を戻すため、失策を除いて1.35倍にした（2026-10-31、地方大会の得点・点差・コールド・完封と夏の甲子園の初出場に合わせた）。 型の調整で投手の能力の平均と打撃の学校差が変わった分、能力の効きをさらに1.06倍にした（2026-11-01）。 §11 の調整（2026-11-03、A〜Hのあと）：4つの乱数の種で2026年4月〜2028年8月を進め、夏の地方大会の得点・点差・コールド・完封と夏の甲子園の本塁打・盗塁・犠打・失策・初出場に合わせた。能力の効きは、ミートの効き（単打・凡退）を下げて投手の球速・変化球の質の単打への重みを上げ、ほかの能力の効きを上げて学校の差を戻した。失策の基準の重みを2.9倍、送りバントの無死一塁を下げ無死二塁などを上げた（game_definition.md §11）。 甲子園・投手の調整（2026-11-18）：とても強い投手の効きの頭打ち（pitcher_effects.index_soft_cap）で地方大会の得点が増える分と甲子園の本塁打の増えすぎを抑えるため、本塁打の基準の重みを0.9倍・失策出塁を0.88倍にして合計1に正規化した（game_definition.md §11）。 球速と三振の調整（2026-11-29、revision 24）：奪三振を空振りの指数にまとめ、球速の重みを上げた。指数が61を超えた分は60%だけ効かせ、上位の投手の三振率を抑えた（game_definition.md §11）。 打者の能力の調整（revision 25）：ミートの単打・凡退への効きを下げ、パワーの長打への効きを上げた。四死球は打席の20%を上限とし、内野安打の追加に合わせて単打・三振・凡退の基準重みを調整した（game_definition.md §11）。",
   "score_source": "ability_model_v1",
@@ -565,14 +565,21 @@
     },
     "catcher_catching_default": 40
   },
+  "catcher_game_calling": {
+    "description_ja": "守備中の捕手のリードが基準を1点上回るごとに、投手の制球と球威、各球種の制球と質に points_per_point 点を足す。基準より低ければ引く。リードを持たない選手は0点補正。",
+    "pivot": 50,
+    "points_per_point": 0.08
+  },
   "pressure": {
-    "description_ja": "度胸（G、2026-11-02）。ピンチ（二塁か三塁に走者）か、late_inning_from 回以降で点差 close_margin 以内の打席では、投手の度胸が pivot より低い1点ごとに制球を control_per_point、球威と変化球の質を stuff_per_point 下げる（max_points まで）。pivot 以上なら下げない。打者には足さない。値は仮の値",
+    "description_ja": "度胸（G）。ピンチ（二塁か三塁に走者）か、late_inning_from 回以降で点差 close_margin 以内の打席では、投手の度胸が pivot より低い1点ごとに制球を control_per_point、球威と各球種の質を stuff_per_point 下げる（度胸の差は max_points まで計上）。pivot より高い1点ごとに bonus_per_point を足す（加点は max_bonus まで）。",
     "late_inning_from": 7,
     "close_margin": 2,
     "pivot": 60,
     "control_per_point": 0.15,
     "stuff_per_point": 0.15,
-    "max_points": 8.0
+    "max_points": 8.0,
+    "bonus_per_point": 0.125,
+    "max_bonus": 5.0
   },
   "fielding": {
     "description_ja": "打球の方向ごとの守備（H2、2026-11-03）。インプレーの打球（単打・凡退・失策・二塁打・三塁打）の種類（ゴロ・ライナー・フライ）と方向（引っ張り・中央・流し）を引き、処理する守備位置を決める。種類は単打・失策・長打は ball_types、凡退は outs_in_play.ground_share でゴロ、残りの air_line_share がライナー。方向は direction（右打者の引っ張りは左方向。左打者は左右を入れ替える）。守備位置は positions（長打は外野だけの outfield）。その選手の守備の値 = skill_weights（内野・外野。本職でない位置は適性が低い）の重み付き平均、肩の値 = arm_weights。チームの基準はその時の9人の値を reference_share で重み付けした平均で、選手の値と基準の差を使う（チーム全体の守備力は今までどおり打席の結果の重みに効くので、チームの平均の安打・失策の割合は変えない）。差1点ごとに、単打と凡退の分かれを hit_log_per_point、失策と凡退の分かれを error_log_per_point（倍率は min_multiplier〜max_multiplier）で動かす。肩の差は走者の進塁（守備力の点に advance_points_per_arm_point 倍して足す）と、内野ゴロの併殺の確率（double_play_per_arm_point）に効く。失策はその選手に付ける。値は仮の値（打球の方向はプロ野球の引っ張りの割合約4割を代用。game_definition.md §3.6.2 H2）",
@@ -675,9 +682,10 @@
     },
     "skill_weights": {
       "infield": {
-        "fielding": 0.6,
-        "position_aptitude": 0.25,
-        "speed": 0.15
+        "fielding": 0.45,
+        "position_aptitude": 0.1875,
+        "speed": 0.1125,
+        "throwing": 0.25
       },
       "outfield": {
         "fielding": 0.45,
@@ -703,13 +711,7 @@
       "base": 0.091,
       "per_speed_point": 0.0024,
       "per_skill_point": 0.0015,
-      "max": 0.22,
-      "skill_weights": {
-        "fielding": 0.45,
-        "position_aptitude": 0.1875,
-        "speed": 0.1125,
-        "throwing": 0.25
-      }
+      "max": 0.22
     },
     "untrained_ability_value": 30,
     "hit_log_per_point": 0.008,

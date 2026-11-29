@@ -504,8 +504,13 @@ def _validate_h1(payload) -> None:
     """度胸（G）・暴投と捕逸・重盗と本盗・球数の傾向（H1）の値。"""
     pressure = payload.get("pressure")
     if not (isinstance(pressure, dict) and all(_number(pressure.get(k)) and float(pressure[k]) >= 0 for k in (
-            "late_inning_from", "close_margin", "pivot", "control_per_point", "stuff_per_point", "max_points"))):
+            "late_inning_from", "close_margin", "pivot", "control_per_point", "stuff_per_point", "max_points",
+            "bonus_per_point", "max_bonus"))):
         raise ValueError("match simulation: invalid pressure")
+    calling = payload.get("catcher_game_calling")
+    if not (isinstance(calling, dict) and _number(calling.get("pivot")) and 1 <= calling["pivot"] <= 100
+            and _number(calling.get("points_per_point")) and calling["points_per_point"] >= 0):
+        raise ValueError("match simulation: invalid catcher_game_calling")
     wild = payload.get("wild_pitches")
     if not (isinstance(wild, dict) and _number(wild.get("catcher_catching_default"))
             and all(isinstance(wild.get(k), dict) and _probability(wild[k].get("base"))
@@ -555,7 +560,8 @@ def _validate_fielding(rule) -> None:
         raise ValueError("match simulation: invalid fielding.positions")
     weights = rule.get("skill_weights")
     if not (isinstance(weights, dict) and set(weights) == {"infield", "outfield"}
-            and all(shares(v) for v in weights.values()) and shares(rule.get("arm_weights"))
+            and all(shares(v, ("fielding", "throwing", "position_aptitude", "speed"))
+                    for v in weights.values()) and shares(rule.get("arm_weights"))
             and shares(rule.get("reference_share"), _FIELD_POSITIONS)):
         raise ValueError("match simulation: invalid fielding weights")
     if not (_probability(rule.get("air_line_share"))
@@ -569,8 +575,7 @@ def _validate_fielding(rule) -> None:
             or not _probability(infield_hit.get("base")) or not _probability(infield_hit.get("max"))
             or infield_hit["base"] > infield_hit["max"]
             or not all(_number(infield_hit.get(key)) and infield_hit[key] >= 0
-                       for key in ("per_speed_point", "per_skill_point"))
-            or not shares(infield_hit.get("skill_weights"), ("fielding", "throwing", "position_aptitude", "speed"))):
+                       for key in ("per_speed_point", "per_skill_point"))):
         raise ValueError("match simulation: invalid fielding.infield_hit")
 
 

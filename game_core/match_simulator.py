@@ -430,9 +430,9 @@ class _Fielded:
 
 @dataclass(frozen=True)
 class _FieldingProfile:
-    """守備位置 → (選手, 守備の値, 肩の値, 適性, 内野安打を防ぐ値) とチームの基準。"""
+    """守備位置 → (選手, 守備の値, 肩の値, 適性) とチームの基準。"""
 
-    players: Mapping[str, tuple[str, float, float, int, float]]
+    players: Mapping[str, tuple[str, float, float, int]]
     skill_reference: float
     arm_reference: float
 
@@ -699,26 +699,31 @@ class MatchSimulator:
         return (bases[1] is not None or bases[2] is not None
                 or (inning >= int(rule["late_inning_from"]) and abs(margin) <= int(rule["close_margin"])))
 
-    def _pressure_points(self, pitcher: PlayerAbilitySnapshot) -> float:
-        rule = self.params["pressure"]
-        composure = float(pitcher.composure if pitcher.composure is not None else 50)
-        return min(float(rule["max_points"]), max(0.0, float(rule["pivot"]) - composure))
-
-    def _pressured(self, pitcher: PlayerAbilitySnapshot) -> PlayerAbilitySnapshot:
-        """度胸が低い投手がピンチ・終盤の接戦で投げるときの能力（制球・球威・変化球の質が少し落ちる）。"""
-        rule = self.params["pressure"]
-        points = self._pressure_points(pitcher)
-        if points <= 0:
+    def _pitching_for_batter(
+        self, pitcher: PlayerAbilitySnapshot, catcher: PlayerAbilitySnapshot, *, under_pressure: bool,
+    ) -> PlayerAbilitySnapshot:
+        """実際の捕手のリードと、ピンチ・終盤の接戦での度胸を投球能力に反映する。"""
+        calling = self.params["catcher_game_calling"]
+        lead = (0.0 if catcher.game_calling is None else
+                (float(catcher.game_calling) - float(calling["pivot"])) * float(calling["points_per_point"]))
+        control = stuff = lead
+        if under_pressure:
+            rule = self.params["pressure"]
+            composure = float(pitcher.composure if pitcher.composure is not None else 50)
+            difference = composure - float(rule["pivot"])
+            penalty = min(float(rule["max_points"]), max(0.0, -difference))
+            bonus = min(float(rule["max_bonus"]), max(0.0, difference) * float(rule["bonus_per_point"]))
+            control += bonus - penalty * float(rule["control_per_point"])
+            stuff += bonus - penalty * float(rule["stuff_per_point"])
+        if not (control or stuff):
             return pitcher
-        control = points * float(rule["control_per_point"])
-        stuff = points * float(rule["stuff_per_point"])
 
-        def lower(value, amount):
-            return None if value is None else max(1.0, float(value) - amount)
+        def adjust(value, amount):
+            return None if value is None else min(100.0, max(1.0, float(value) + amount))
 
         return replace(
-            pitcher, control=lower(pitcher.control, control), stuff=lower(pitcher.stuff, stuff),
-            pitch_repertoire=tuple(replace(p, quality=lower(p.quality, stuff), command=lower(p.command, control))
+            pitcher, control=adjust(pitcher.control, control), stuff=adjust(pitcher.stuff, stuff),
+            pitch_repertoire=tuple(replace(p, quality=adjust(p.quality, stuff), command=adjust(p.command, control))
                                    for p in pitcher.pitch_repertoire),
         )
 
@@ -1383,7 +1388,7 @@ class MatchSimulator:
         """守っている並び（守備位置, 選手）から、打球を処理する8つの位置の値とチームの基準。"""
         rule = self.params["fielding"]
         shares = rule["reference_share"]
-        out: dict[str, tuple[str, float, float, int, float]] = {}
+        out: dict[str, tuple[str, float, float, int]] = {}
         for position, player_id in alignment:
             if position not in shares:
                 continue
@@ -1394,8 +1399,6 @@ class MatchSimulator:
                 self._fielding_value(player, position, rule["skill_weights"][group]),
                 self._fielding_value(player, position, rule["arm_weights"]),
                 int(player.aptitude(position)),
-                self._fielding_value(player, position, rule["infield_hit"]["skill_weights"])
-                if group == "infield" else 0.0,
             )
         total = sum(float(shares[p]) for p in out)
         return _FieldingProfile(
@@ -1467,14 +1470,14 @@ class MatchSimulator:
             return event_type, None
         ball_type = self._ball_type(event_type, batter, pitcher, rng)
         position = self._fielding_position(event_type, ball_type, self.batting_side(batter, pitcher), rng)
-        player_id, skill, arm, aptitude, infield_skill = profile.players[position]
+        player_id, skill, arm, aptitude = profile.players[position]
         gap = skill - profile.skill_reference
         if event_type in ("single", "field_out", "reached_on_error"):
             event_type = self._fielded_event(event_type, weights, gap, rng)
         infield_hit = (
             event_type == "field_out" and ball_type == "ground" and position not in _OUTFIELD
             and weights.get("single", 0.0) > 0.0
-            and rng.random() < self._infield_hit_probability(batter.speed, infield_skill)
+            and rng.random() < self._infield_hit_probability(batter.speed, skill)
         )
         if infield_hit:
             event_type = "single"
@@ -2225,7 +2228,7 @@ class MatchSimulator:
             for school_id, team in teams.items()
         }
         fatigue_rule = self.params["fatigue"]
-        tired_cache: dict[tuple[str, int, bool], PlayerAbilitySnapshot] = {}
+        tired_cache: dict[tuple[str, int, bool, str], PlayerAbilitySnapshot] = {}
 
         # 守備に回した投手が守っている間に戻した疲れ（球数に直した分。段階F5）
         rest_credit: dict[str, dict[str, int]] = {sid: {} for sid in teams}
@@ -2822,23 +2825,23 @@ class MatchSimulator:
                             weight_mode = "two_strike"
                     bunt_play = tactic_outcome not in (None, "foul")
                     fielded = None
-                    # 疲れの段階と度胸（ピンチ・終盤の接戦で能力が落ちるか）ごとに能力が決まるので、
-                    # どちらも使い回しのキーに入れる
+                    # 疲れ、ピンチ・終盤の接戦、実際に守っている捕手で投球能力が決まる。
                     stage = fatigue_model.stage_of(
                         fatigue_points(defense_id, pitcher_id, int(pitcher_stat["pitches"])),
                         fatigue_rule)
-                    pressed = (self._under_pressure(bases, inning, score_margin)
-                               and self._pressure_points(pitcher) > 0)
-                    tired_pitcher = tired_cache.get((pitcher_id, stage, pressed))
+                    catcher_id = state.player_for_position("C")
+                    catcher = player_maps[defense_id][catcher_id]
+                    pressed = self._under_pressure(bases, inning, score_margin)
+                    pitching_key = (pitcher_id, stage, pressed, catcher_id)
+                    tired_pitcher = tired_cache.get(pitching_key)
                     if tired_pitcher is None:
                         tired_pitcher = fatigue_model.tired(pitcher, stage, fatigue_rule)
-                        if pressed:
-                            tired_pitcher = self._pressured(tired_pitcher)
-                        tired_cache[(pitcher_id, stage, pressed)] = tired_pitcher
+                        tired_pitcher = self._pitching_for_batter(tired_pitcher, catcher, under_pressure=pressed)
+                        tired_cache[pitching_key] = tired_pitcher
                     if bunt_play:
                         event_type = "bunt"
                     else:
-                        weight_key = (batter_id, pitcher_id, defense_values[defense_id], stage, pressed)
+                        weight_key = (batter_id, defense_values[defense_id], pitching_key)
                         weights = weight_cache.get(weight_key) if reuse_weights else None
                         if weights is None:
                             weights = weight_model(batter, tired_pitcher, defense_values[defense_id])
@@ -3024,8 +3027,6 @@ class MatchSimulator:
                     if outs < 3 and not (half == "bottom" and (
                             (inning >= regulation and team_runs[team2_id] > team_runs[team1_id])
                             or mercy_reached(inning))):
-                        catcher_id = states[defense_id].player_for_position("C")
-                        catcher = player_maps[defense_id][catcher_id]
                         # エンドランの空振り三振：走者はもう走っている
                         forced = tactic == "hit_and_run" and event_type == "strikeout"
                         if not forced:

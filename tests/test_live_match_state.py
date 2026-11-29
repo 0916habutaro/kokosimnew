@@ -891,6 +891,39 @@ class DHSimulationTests(unittest.TestCase):
                     simulator.params['plate_appearance_model']['base_probabilities']['single'] *= 3
                 self.assertEqual(cached.simulate(original).to_dict(), reference.simulate(original).to_dict())
 
+    def test_weight_reuse_matches_uncached_game_after_catcher_changes(self):
+        from game_core.match_simulator import LineupAdjustment
+
+        class Uncached(MatchSimulator):
+            pass
+
+        original = self.match('none')
+        team = original.team2
+        lineup = team.team_strength.starting_lineup
+        catcher, center = (lineup.player_for_position(position) for position in ('C', 'CF'))
+        players = tuple(replace(p, game_calling=20) if p.player_id == catcher else p
+                        for p in team.player_abilities)
+        match = replace(original, team2=replace(team, player_abilities=players))
+        changes = (LineupAdjustment(2, team.school_id, defensive_changes=(('C', center), ('CF', catcher))),)
+        seen = []
+        pitching = MatchSimulator._pitching_for_batter
+
+        def observe(simulator, pitcher, defender, *, under_pressure):
+            effective = pitching(simulator, pitcher, defender, under_pressure=under_pressure)
+            seen.append((pitcher.player_id, defender.player_id, effective.control - pitcher.control))
+            return effective
+
+        # 同じ投手・同じ場面で、交代した捕手だけが補正を変える。
+        with patch.object(MatchSimulator, '_under_pressure', return_value=False):
+            with patch.object(MatchSimulator, '_pitching_for_batter', observe):
+                cached = MatchSimulator().simulate(match, lineup_changes=changes)
+            reference = Uncached().simulate(match, lineup_changes=changes)
+        self.assertEqual(cached.to_dict(), reference.to_dict())
+        starter = lineup.player_for_position('P')
+        self.assertEqual([(starter, catcher), (starter, center)], [entry[:2] for entry in seen[:2]])
+        self.assertAlmostEqual(-2.4, seen[0][2])
+        self.assertEqual(0.0, seen[1][2])
+
     def test_injected_probability_model_still_runs_for_each_plate_appearance(self):
         calls = []
         original = MatchSimulator._event_weights
