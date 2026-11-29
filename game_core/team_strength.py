@@ -691,7 +691,7 @@ class TeamStrengthGenerator:
                         for reserve in eligible
                         if starter.aptitude(position) > weakest and reserve.aptitude(other) > weakest
                     )
-                    swap = max(options, key=lambda x: (x[1], x[0], x[2], x[3].player_id), default=None)
+                    swap = max(options, key=lambda x: (x[0], x[1], x[2], x[3].player_id), default=None)
                     if swap is not None:
                         _, _, other, reserve = swap
                         player, picked[other] = picked[other], reserve
