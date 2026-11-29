@@ -31,6 +31,10 @@ _MAIN_ROUND = re.compile(r"-MAIN-R(\d+)-M\d+$")
 # ---- 能力 ----
 
 
+def school_overall(team, weights) -> float:
+    return round(sum(getattr(team, name) * float(weight) for name, weight in weights.items()), 1)
+
+
 class SchoolAbilities:
     """学校ID → 能力。部員（選手IDの並び）が同じなら前の結果を使う。"""
 
@@ -120,10 +124,7 @@ class SchoolAbilities:
             name.replace("_strength", ""): round(getattr(team, name), 1)
             for name in ABILITY_FIELDS
         }
-        values["overall"] = round(sum(
-            getattr(team, name) * float(weight)
-            for name, weight in self._weights.items()
-        ), 1)
+        values["overall"] = school_overall(team, self._weights)
         return values
 
     def get(self, members: dict, year: int) -> tuple[dict, bool]:

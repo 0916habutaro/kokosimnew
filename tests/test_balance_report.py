@@ -411,6 +411,33 @@ class PlatoonAndAbilityTableTests(unittest.TestCase):
 
 
 class SituationCounterTests(unittest.TestCase):
+    def test_strength_predictions_use_pre_game_overall_and_exclude_ties(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from game_core.match_simulator import MatchSimulator
+        from phase2_engine.balance_report import SituationCounter
+
+        def side(school, points):
+            return SimpleNamespace(school_id=school, team_strength=SimpleNamespace(batting_strength=points))
+
+        fixtures = ((51, 50, "FAKE-A"), (50, 54, "FAKE-B"), (62, 50, "FAKE-B"),
+                    (50, 50, "FAKE-A"), (58, 50, None))
+        outcomes = [SimpleNamespace(events=(), winner_id=winner) for _, _, winner in fixtures]
+        counter = SituationCounter(lambda _: "local", overall_weights={"batting_strength": 1.0})
+        with patch.object(MatchSimulator, "simulate", side_effect=outcomes), counter.watching():
+            sim = MatchSimulator()
+            for a, b, _ in fixtures:
+                sim.simulate(SimpleNamespace(reference_year=2026, competition_id="FAKE-CUP",
+                                             team1=side("FAKE-A", a), team2=side("FAKE-B", b)))
+
+        predictions = counter.play_summary()[2026]["strength_prediction"]
+        self.assertEqual({"games": 5, "draws": 1, "equal_strength": 1, "predicted": 3,
+                          "correct": 2, "accuracy": 2 / 3}, predictions["all"])
+        self.assertEqual((1.0, 1.0, 0.0), tuple(predictions[band]["accuracy"] for band in ("0–2", "2–5", "10+")))
+        self.assertIn("66.67%（2／3試合、総合力が同点 1、引分 1）",
+                      format_report("x", {2026: {"strength_prediction": predictions}}))
+
     def test_counts_tactics_by_situation_and_restores_the_simulator(self):
         from game_core.match_simulator import MatchSimulator
         from phase2_engine.balance_report import SituationCounter

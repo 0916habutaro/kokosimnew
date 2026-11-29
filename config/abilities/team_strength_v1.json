@@ -1,8 +1,8 @@
 {
   "config_id": "team_strength_v1",
-  "revision": 5,
-  "status": "design_default_not_tuned",
-  "notes_ja": "学校能力は選手能力から導出する。Stage 13B-3でStartingLineup / PitchingStaff / TeamStrengthSnapshotを実装し、選抜重みもconfig管理する。現値は実在校正前の初期baseline。",
+  "revision": 6,
+  "status": "tuned_to_match_run_values",
+  "notes_ja": "学校能力は選手能力から導出する。打撃・投手の重みは打席の得点価値の変化に合わせる。走塁と守備は進塁・盗塁・打球処理・送球への効きも見て配分し、起用は打撃・守備・走塁の差が試合に出る大きさに合わせる。打順の役割は選手の持ち味を反映する。",
   "source_contract": {
     "batting": "selected_starting_lineup_plus_bench",
     "defense": "selected_defensive_alignment",
@@ -11,11 +11,11 @@
   },
   "batting": {
     "lineup_weights": {
-      "contact": 0.3,
-      "power": 0.25,
-      "plate_discipline": 0.15,
-      "strikeout_resistance": 0.1,
-      "speed": 0.05,
+      "contact": 0.337,
+      "power": 0.191,
+      "plate_discipline": 0.078,
+      "strikeout_resistance": 0.187,
+      "speed": 0.057,
       "bench_depth": 0.15
     },
     "bench_depth": {
@@ -29,17 +29,17 @@
   },
   "running": {
     "weights": {
-      "speed": 0.45,
-      "baserunning": 0.35,
-      "stealing": 0.2
+      "speed": 0.50,
+      "baserunning": 0.15,
+      "stealing": 0.35
     }
   },
   "defense": {
     "player_formula_weights": {
-      "fielding": 0.55,
-      "throwing": 0.2,
+      "fielding": 0.525,
+      "throwing": 0.15,
       "arm_strength": 0.1,
-      "position_aptitude": 0.15
+      "position_aptitude": 0.225
     },
     "position_importance": {
       "C": 1.2,
@@ -65,10 +65,10 @@
   },
   "pitching": {
     "pitcher_quality_weights": {
-      "velocity_component": 0.2,
-      "control": 0.2,
-      "stuff": 0.2,
-      "strikeout": 0.15,
+      "velocity_component": 0.26,
+      "control": 0.06,
+      "stuff": 0.30,
+      "strikeout": 0.13,
       "groundball": 0.1,
       "stamina": 0.1,
       "composure": 0.05
@@ -111,21 +111,21 @@
   },
   "selection": {
     "position_player_weights": {
-      "batting": 0.55,
-      "defense": 0.35,
-      "running": 0.1
+      "batting": 0.75,
+      "defense": 0.20,
+      "running": 0.05
     },
     "catcher_weights": {
       "batting": 0.4,
       "defense": 0.6
     },
     "batting_order_weights": {
-      "contact": 0.35,
-      "power": 0.25,
-      "plate_discipline": 0.15,
-      "strikeout_resistance": 0.1,
-      "speed": 0.1,
-      "baserunning": 0.05
+      "contact": 0.385,
+      "power": 0.218,
+      "plate_discipline": 0.089,
+      "strikeout_resistance": 0.213,
+      "speed": 0.065,
+      "baserunning": 0.03
     },
     "role_batting_order": {
       "notes_ja": "監督の打順の型（1〜100）で「打てる順（batting_order_weights）」と「役割で組む」の2つの並べ方を混ぜる。役割で組む割合 = 0.5 + (傾向 − 50) × role_share_per_point を0〜1に収めたもの（50でちょうど半分、25以下は打てる順、75以上は役割の順。各選手の2つの打順を、この割合で平均した順に並べる）。役割で組むときは、まずチームで最も足の速い打者を、長打（power）が上位 leadoff_reserve_power_rank 人に入らなければ1番の候補として残す。残りから4番（fourth_weights の最も高い選手）、3番・5番（cleanup_weights の高い順）を決め、そのあと1番（leadoff_weights）、2番（second_weights）、6番以下は打てる順。機動力の傾向は1番の speed、小技の傾向は2番の bunt の重みに (傾向 − 50) × 係数を上乗せする（0未満にはしない）。ゲーム用の仮の値",
