@@ -1016,6 +1016,9 @@ class RosterBook:
         if day < date(self.first_year, 4, 1):
             return
         rule = self.ability_generator.base_generator.params["position_aptitude"]
+        growth = rule.get("growth_per_game", 0)
+        if not growth:
+            return
         offsets = {position: len(SCALARS) + index for index, position in enumerate(FIELD_POSITIONS)}
         schools = set()
         with self._lock:
@@ -1028,7 +1031,7 @@ class RosterBook:
                 for position in secondary:
                     index = offsets[position]
                     old = values[index]
-                    grown = min(cap, old + rule["growth_per_game"])
+                    grown = min(cap, old + growth)
                     if grown > old:
                         values[index] = grown
                         schools.add(player.school_id)

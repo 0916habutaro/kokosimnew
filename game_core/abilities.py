@@ -222,7 +222,7 @@ class PlayerAbilityGenerator:
         rule = settings["primary"]
         noise = {position: rng.gauss(0.0, 1.0) for position in FIELD_POSITIONS}
         main = _clamp_round(rule["mean"] + noise[primary] * rule["stddev"], rule["min"], rule["max"])
-        transfer, fallback = settings["transfer"][primary], settings["untrained"]
+        transfer, fallback = settings.get("transfer", {}).get(primary, {}), settings["untrained"]
         out = []
         for position in FIELD_POSITIONS:
             if position == primary:

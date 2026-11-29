@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import json
 import tempfile
 import unittest
@@ -106,6 +107,38 @@ class Stage13B3TeamStrengthTests(unittest.TestCase):
             ),
             [entry.quality for entry in staff.entries],
         )
+
+    def test_missing_position_prefers_aptitude_among_available_backups(self):
+        players = [p for p in self.abilities if p.primary_position != "1B"]
+        pool = [p for p in players if p.primary_position == "SS"]
+        better, weaker = sorted(pool, key=lambda p: self.generator._selection_score(p, "SS"))
+
+        def aptitude(player, score):
+            return replace(player, position_aptitude=tuple(
+                (position, score if position == "1B" else value)
+                for position, value in player.position_aptitude
+            ))
+
+        players = [aptitude(p, 83 if p == better else 1) for p in players]
+        lineup = self.generator.select_starting_lineup(players)
+        self.assertEqual(weaker.player_id, lineup.player_for_position("SS"))
+        self.assertEqual(better.player_id, lineup.player_for_position("1B"))
+
+    def test_missing_position_can_move_a_starter_if_both_placements_improve(self):
+        players = [p for p in self.abilities if p.primary_position != "1B"]
+        starter_id = self.snapshot.starting_lineup.player_for_position("3B")
+        reserve = next(p for p in players if p.primary_position == "3B" and p.player_id != starter_id)
+        prepared = []
+        for player in players:
+            aptitudes = dict(player.position_aptitude)
+            aptitudes["1B"] = 80 if player.player_id == starter_id else 20
+            if player.player_id != starter_id:
+                aptitudes["3B"] = 70 if player.player_id == reserve.player_id else 20
+            prepared.append(replace(player, position_aptitude=tuple(aptitudes.items())))
+
+        lineup = self.generator.select_starting_lineup(prepared)
+        self.assertEqual(starter_id, lineup.player_for_position("1B"))
+        self.assertEqual(reserve.player_id, lineup.player_for_position("3B"))
 
     def test_lineup_pitcher_is_ace(self):
         self.assertEqual(

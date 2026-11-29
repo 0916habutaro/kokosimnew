@@ -797,7 +797,8 @@ class AbilityMatchResolver:
                 # 独自シミュレーターや検証後に差し替えられた結果は省略せず照合する。
                 dh_detail = validated_match_history(result, match_input, config_dir=self.simulator.config_dir)
         self._record_pitches(result, day)
-        self._record_games(competition_id, result, match_states=match_states)
+        self._record_games(competition_id, result,
+                           **({"match_states": match_states} if match_states is not None else {}))
         highlights = game_highlights(result.events)
         if self.detail_sink is not None:
             # 確定した開始配置・交代履歴・守備出場IDも結果からそのまま履歴へ渡す。

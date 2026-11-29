@@ -18,6 +18,7 @@ from phase2_engine import (
 )
 from phase2_engine.screen.data import GameScreenData
 from game_core.live_members import competition_start_dates
+from game_core.player_growth import APTITUDE_OFFSET, PITCH_OFFSET
 
 
 DATA_ROOT = Path(__file__).resolve().parents[1] / "data"
@@ -91,8 +92,12 @@ class PlayerCareerYearTests(unittest.TestCase):
                 for key, state in states.items() if key in right._states.get(sid, {})]
         cls.returning_kept = all(key in right._states.get(sid, {})
             for sid, states in left._states.items() for key in states if key[0] <= 2026)
+        # 4月開始の大会では新入生が変わると、進級した選手が守る位置や適性の伸びも変わり得る。
+        def without_aptitudes(values):
+            return bytes(values[:APTITUDE_OFFSET] + values[PITCH_OFFSET:])
+
         cls.returning_values_equal = cls.returning_kept and all(
-            bytes(state.values) == bytes(right._states[sid][key].values)
+            without_aptitudes(state.values) == without_aptitudes(right._states[sid][key].values)
             for sid, key, state in both if key[0] <= 2026)
         cls.new_intake_changed = any(bytes(state.values) != bytes(right._states[sid][key].values)
             for sid, key, state in both if key[0] == 2027)

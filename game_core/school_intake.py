@@ -659,7 +659,7 @@ class SchoolAwarePlayerAbilityGenerator:
         )
         rule = generation["position_aptitude"]
         delta = aptitudes[primary] - original_aptitude
-        for position, ratio in rule["transfer"][primary].items():
+        for position, ratio in rule.get("transfer", {}).get(primary, {}).items():
             aptitudes[position] = _clamp_round(
                 aptitudes[position] + ratio * delta, 1, aptitudes[primary] - rule["below_primary"],
             )

@@ -126,6 +126,10 @@ class RosterSizeModel:
         total = sum(float(shares[p]) for p in POSITIONS)
         if abs(total - 1.0) > 1e-9:
             raise ValueError("roster_size_v1: position shares must sum to 1")
+        coverage = self.config.get("position_coverage")
+        if not (isinstance(coverage, dict) and set(coverage) <= set(POSITIONS)
+                and all(type(count) is int and count > 0 for count in coverage.values())):
+            raise ValueError("roster_size_v1: invalid position coverage")
         self.namespaces = self.config["rng_namespaces"]
         # かさ上げするなら試合に要る9人以上（0 はかさ上げしない。連合チームで補う）
         players = int(self.config["minimum"]["players"])

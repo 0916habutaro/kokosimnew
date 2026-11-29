@@ -249,19 +249,20 @@ def validate_player_generation(
     aptitude = payload.get("position_aptitude")
     if not isinstance(aptitude, dict):
         raise ValueError("player generation: position_aptitude required")
-    from .roster_size import POSITIONS
+    if document.revision >= 6 or "transfer" in aptitude:
+        from .roster_size import POSITIONS
 
-    transfer = aptitude.get("transfer")
-    if not (isinstance(transfer, dict) and set(transfer) == set(POSITIONS)
-            and all(isinstance(rates, dict) and set(rates) <= set(POSITIONS) - {position, "P"}
-                    and all(type(rate) in (int, float) and 0 < rate <= 1 for rate in rates.values())
-                    for position, rates in transfer.items())):
-        raise ValueError("player generation: invalid aptitude transfer rates")
-    if not (type(aptitude.get("transfer_stddev")) in (int, float)
-            and 0 <= aptitude["transfer_stddev"] <= 100
-            and type(aptitude.get("below_primary")) is int and 1 <= aptitude["below_primary"] < 60
-            and type(aptitude.get("growth_per_game")) is int and 0 <= aptitude["growth_per_game"] <= 100):
-        raise ValueError("player generation: invalid aptitude spread or growth")
+        transfer = aptitude.get("transfer")
+        if not (isinstance(transfer, dict) and set(transfer) == set(POSITIONS)
+                and all(isinstance(rates, dict) and set(rates) <= set(POSITIONS) - {position, "P"}
+                        and all(type(rate) in (int, float) and 0 < rate <= 1 for rate in rates.values())
+                        for position, rates in transfer.items())):
+            raise ValueError("player generation: invalid aptitude transfer rates")
+        if not (type(aptitude.get("transfer_stddev")) in (int, float)
+                and 0 <= aptitude["transfer_stddev"] <= 100
+                and type(aptitude.get("below_primary")) is int and 1 <= aptitude["below_primary"] < 60
+                and type(aptitude.get("growth_per_game")) is int and 0 <= aptitude["growth_per_game"] <= 100):
+            raise ValueError("player generation: invalid aptitude spread or growth")
 
     repertoire = payload.get("pitch_repertoire")
     if not isinstance(repertoire, dict):
@@ -554,6 +555,10 @@ def validate_team_strength(
     catalog: ConfigDocument,
 ) -> None:
     payload = document.payload
+    backup_target = payload.get("small_roster", {}).get("backup_aptitude_target")
+    if document.revision >= 8 or backup_target is not None:
+        if not 1 <= _require_number(backup_target, "team_strength.small_roster.backup_aptitude_target") <= 100:
+            raise ValueError("team strength: invalid backup aptitude target")
     source_contract = payload.get("source_contract")
     if not isinstance(source_contract, dict):
         raise ValueError("team strength: source_contract required")

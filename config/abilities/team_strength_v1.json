@@ -1,6 +1,6 @@
 {
   "config_id": "team_strength_v1",
-  "revision": 7,
+  "revision": 8,
   "status": "tuned_to_match_run_values",
   "notes_ja": "学校能力は選手能力から導出する。打撃・投手の重みは打席の得点価値の変化に合わせる。走塁と守備は進塁・盗塁・打球処理・送球への効きも見て配分し、起用は打撃・守備・走塁の差が試合に出る大きさに合わせる。打順の役割は選手の持ち味を反映する。",
   "source_contract": {
@@ -104,6 +104,7 @@
     "fatigue_and_condition_applied_after_base_strength": true
   },
   "small_roster": {
+    "backup_aptitude_target": 60,
     "notes_ja": "引退などで部員が少ないときの扱い。その守備位置の選手がいなければ適性で回し、投手がいなければ野手が投げる。本職でない選手の捕手能力などは untrained_ability_value とする。",
     "emergency_pitcher_quality": 20,
     "untrained_ability_value": 20,

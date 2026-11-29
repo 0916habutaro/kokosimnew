@@ -126,7 +126,7 @@
       "min": 1,
       "max": 50
     },
-    "transfer_stddev": 6,
+    "transfer_stddev": 10,
     "below_primary": 5,
     "growth_per_game": 1,
     "transfer": {
