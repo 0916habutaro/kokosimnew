@@ -309,7 +309,7 @@ def validate_match_simulation_config(document: ConfigDocument) -> None:
             raise ValueError(f"match simulation: invalid pitcher_effects.{key}")
     if not 0 <= float(effects["command_weight"]) <= 1:
         raise ValueError("match simulation: pitcher_effects.command_weight must be 0..1")
-    components = {"velocity", "stuff", "pitch_quality", "groundball", "control_low"}
+    components = {"velocity", "stuff", "pitch_quality", "strikeout", "groundball", "control_low"}
     weights = effects.get("weights")
     if not isinstance(weights, dict) or set(weights) != {
             "whiff", "single", "extra_base_hit", "home_run", "field_out"}:

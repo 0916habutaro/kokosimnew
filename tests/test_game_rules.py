@@ -152,25 +152,30 @@ class GameRulesTests(_TeamsFixture):
         self.assertEqual(28, advance.call_count)
         self.assertEqual(28, steal.call_count)
 
-
     def test_mercy_reached_on_a_wild_pitch_or_passed_ball_ends_there(self):
-        # この種の試合 211（捕逸）・298（暴投）は、裏の暴投・捕逸の得点で規定の点差に届いて終わる
-        for number in (211, 298):
-            match_input = self._input(number, 2, 0)
-            result = self.simulator.simulate(match_input, rules=RULES)
-            validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
-            last = result.events[-1]
-            metadata = dict(last.metadata)
-            self.assertEqual("bottom", last.half)
-            self.assertIn("advance", metadata)
-            self.assertNotIn("steal", metadata)
-            home = sum(e.runs_scored for e in result.events if e.half == "bottom")
-            away = sum(e.runs_scored for e in result.events if e.half == "top")
-            margin_rule = min(m for i, m in dict(RULES.mercy).items() if result.last_inning >= i)
-            # 打席の得点では届かず、暴投・捕逸の1点で届いた
-            self.assertEqual(margin_rule, home - away)
-            self.assertLess(sum(e.outs_on_play for e in result.events
-                                if e.inning == last.inning and e.half == "bottom"), 3)
+        # 5回裏の9本塁打と三塁打のあと、暴投・捕逸の1点で10点差に達する。
+        match_input = self._input(0, 2, 0)
+        outcomes = ["strikeout"] * 27 + ["home_run"] * 9 + ["triple"]
+        for advance in ("wp", "pb"):
+            with (
+                self.subTest(advance=advance),
+                patch.object(self.simulator, "_choose_tactic", return_value=None),
+                patch.object(self.simulator, "_weighted_choice", side_effect=outcomes),
+                patch.object(self.simulator, "_field_ball", side_effect=lambda event_type, **_: (event_type, None)),
+                patch.object(self.simulator, "_wild_pitch_or_passed_ball",
+                             side_effect=lambda *, bases, **_: advance if bases[2] else None),
+                patch.object(self.simulator, "_attempt_steal", return_value=None) as steal,
+            ):
+                result = self.simulator.simulate(match_input, rules=RULES)
+                validate_match_simulation_result(result, match_input, config_dir=MATCH_CONFIG)
+                self.assertEqual((0, 10, 5, "bottom"),
+                                 (result.team1_score, result.team2_score, result.last_inning, result.ending_half))
+                self.assertEqual(len(outcomes), len(result.events))
+                last = result.events[-1]
+                self.assertEqual(("triple", 1, 0), (last.event_type, last.runs_scored, last.rbi))
+                self.assertEqual(advance, dict(last.metadata)["advance"].split("|")[0])
+                self.assertNotIn("steal", dict(last.metadata))
+                self.assertEqual(27, steal.call_count)
 
 
 class RulesForMatchTests(unittest.TestCase):
