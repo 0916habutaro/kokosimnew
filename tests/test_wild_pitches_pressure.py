@@ -43,18 +43,51 @@ class DecisionTests(unittest.TestCase):
 
     def test_low_composure_lowers_control_and_stuff_only_a_little(self):
         rule = self.sim.params["pressure"]
+        catcher = replace(self.catcher, game_calling=50)
         calm = replace(self.pitcher, composure=int(rule["pivot"]))
-        self.assertIs(calm, self.sim._pressured(calm))
+        self.assertIs(calm, self.sim._pitching_for_batter(calm, catcher, under_pressure=True))
         shaky = replace(self.pitcher, composure=20)
-        pressed = self.sim._pressured(shaky)
+        pressed = self.sim._pitching_for_batter(shaky, catcher, under_pressure=True)
         drop = rule["max_points"] * rule["control_per_point"]
         self.assertAlmostEqual(shaky.control - drop, pressed.control)
         self.assertAlmostEqual(shaky.stuff - rule["max_points"] * rule["stuff_per_point"], pressed.stuff)
         self.assertTrue(all(p.command < q.command for p, q in zip(pressed.pitch_repertoire, shaky.pitch_repertoire)))
         # 打席の結果では、落ちた投手のほうが打たれやすい
-        weights = self.sim._event_weights
-        hits = lambda w: sum(w[k] for k in ("single", "double", "triple", "home_run")) / sum(w.values())  # noqa: E731
-        self.assertGreater(hits(weights(self.runner, pressed, 50.0)), hits(weights(self.runner, shaky, 50.0)))
+        self.assertGreater(self.batting_average_against(pressed), self.batting_average_against(shaky))
+
+    def batting_average_against(self, pitcher):
+        weights = self.sim._event_weights(self.runner, pitcher, 50.0)
+        hits = sum(weights[k] for k in ("single", "double", "triple", "home_run"))
+        return hits / (sum(weights.values()) - weights["walk"] - weights["hit_by_pitch"])
+
+    def test_catcher_game_calling_changes_batting_average_against(self):
+        lower, neutral, higher = (
+            self.sim._pitching_for_batter(self.pitcher, replace(self.catcher, game_calling=value),
+                                         under_pressure=False)
+            for value in (20, 50, 80)
+        )
+        self.assertIs(neutral, self.pitcher)
+        self.assertIs(self.pitcher, self.sim._pitching_for_batter(
+            self.pitcher, replace(self.catcher, game_calling=None), under_pressure=False))
+        for pitcher, delta in ((lower, -2.4), (higher, 2.4)):
+            self.assertAlmostEqual(self.pitcher.control + delta, pitcher.control)
+            self.assertAlmostEqual(self.pitcher.stuff + delta, pitcher.stuff)
+            self.assertAlmostEqual(self.sim._effective_control(self.pitcher) + delta,
+                                   self.sim._effective_control(pitcher))
+        self.assertGreater(self.batting_average_against(lower), self.batting_average_against(neutral))
+        self.assertGreater(self.batting_average_against(neutral), self.batting_average_against(higher))
+
+    def test_high_composure_lowers_batting_average_against_in_a_late_close_game(self):
+        catcher = replace(self.catcher, game_calling=50)
+        pitcher = replace(self.pitcher, composure=80)
+        bases = [None, None, None]
+        ordinary = self.sim._under_pressure(bases, 7, 3)
+        late_close = self.sim._under_pressure(bases, 7, 2)
+        self.assertIs(pitcher, self.sim._pitching_for_batter(pitcher, catcher, under_pressure=ordinary))
+        pressed = self.sim._pitching_for_batter(pitcher, catcher, under_pressure=late_close)
+        self.assertAlmostEqual(pitcher.control + 2.5, pressed.control)
+        self.assertAlmostEqual(pitcher.stuff + 2.5, pressed.stuff)
+        self.assertLess(self.batting_average_against(pressed), self.batting_average_against(pitcher))
 
     def test_wild_pitch_and_passed_ball_split_points(self):
         wild, passed = self.sim._wild_pitch_probabilities(self.pitcher, self.catcher)
