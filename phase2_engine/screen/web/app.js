@@ -2756,10 +2756,10 @@ function renderBulkStartOptions() {
     `<option value="${esc(value)}">${esc(row.name)}（${fmtDate(row.start_date, { weekday: false })}から）</option>`;
   const groupOptions = groups.map((row) => option(row, `group|${row.competition_group}`)).join("");
   const individualOptions = individual.filter((row) => !pref || row.prefectures.includes(pref))
-    .map((row) => option(row, `individual|${row.competition_id}`)).join("");
+    .map((row) => option(row, `individual|${row.competition_id}|${row.school_year}`)).join("");
   select.innerHTML =
-    `<optgroup label="まとまり">${groupOptions}</optgroup>` +
-    `<optgroup label="個別の大会">${individualOptions}</optgroup>`;
+    (groupOptions ? `<optgroup label="まとまり">${groupOptions}</optgroup>` : "") +
+    (individualOptions ? `<optgroup label="個別の大会">${individualOptions}</optgroup>` : "");
   if (Array.from(select.options).some((row) => row.value === selected)) select.value = selected;
 }
 
@@ -2797,11 +2797,13 @@ function onBulkClose(event) {
   const mode = $("bulk-form").elements.mode.value;
   const options = { mode, stop_at_big_scene: $("bulk-stop-big").checked };
   if (mode === "competition_start") {
-    const [kind, id] = $("bulk-start-competition").value.split("|");
+    const [kind, id, year] = $("bulk-start-competition").value.split("|");
     if (!id) return showToast("大会を選んでください", true);
-    options.school_year = state.header.upcoming_competitions.school_year;
     if (kind === "group") options.competition_group = id;
-    else options.competition_id = id;
+    else {
+      options.competition_id = id;
+      options.school_year = Number(year);
+    }
   }
   if (mode === "competition_end") {
     const [year, competitionId] = $("bulk-competition").value.split("|");

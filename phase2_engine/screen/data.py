@@ -372,16 +372,20 @@ class GameScreenData:
         )
 
     def upcoming_competitions(self) -> dict:
-        """今年度の未開催大会と、その中で最初に開幕する日を選べるまとまり。"""
+        """今年度の未開催大会と、3月に開幕する翌年度の春季県大会。"""
         today = self.state.current_date
         year = school_year_of(today)
-        season = _seasons(self.state).get(year)
-        groups = {}
+        seasons = _seasons(self.state)
+        years = (year, year + 1) if today.month == 3 else (year,)
+        today_iso = today.isoformat()
+        year_end = school_year_end(year).isoformat()
         individual = []
-        if season is not None:
-            today_iso = today.isoformat()
-            competitions = self.service.repo.competitions
-            prefectures = self._competition_prefectures()
+        competitions = self.service.repo.competitions
+        prefectures = self._competition_prefectures()
+        for candidate_year in years:
+            season = seasons.get(candidate_year)
+            if season is None:
+                continue
             for cid in season.annual_templates:
                 scheduled = season.competitions.get(cid)
                 start_date = first_match_day(season, cid)
@@ -391,27 +395,31 @@ class GameScreenData:
                 ):
                     continue
                 competition = competitions.get(cid, {})
+                if candidate_year != year and (
+                    competition.get("competition_type") != "spring_prefectural"
+                    or start_date > year_end
+                ):
+                    continue
                 fallback = competition.get("competition_name", cid)
                 name = self._competition_name(season, cid, fallback)
                 individual.append({
+                    "school_year": candidate_year,
                     "competition_id": cid, "name": name, "start_date": start_date,
                     "prefectures": prefectures.get(cid, []),
                 })
-                kind = competition.get("competition_type")
-                if kind in COMPETITION_START_GROUPS:
-                    groups.setdefault(kind, []).append(cid)
 
         individual.sort(key=lambda row: (row["start_date"], row["name"]))
-        dates = {row["competition_id"]: row["start_date"] for row in individual}
-        group_options = [
-            {
-                "competition_group": kind, "name": COMPETITION_START_GROUPS[kind],
-                "start_date": min(dates[cid] for cid in members),
-                "competition_ids": members,
-            }
-            for kind, members in groups.items()
-        ]
-        group_options.sort(key=lambda row: (row["start_date"], row["name"]))
+        groups = {}
+        for row in individual:
+            cid = row["competition_id"]
+            kind = competitions.get(cid, {}).get("competition_type")
+            if kind in COMPETITION_START_GROUPS:
+                group = groups.setdefault(kind, {
+                    "competition_group": kind, "name": COMPETITION_START_GROUPS[kind],
+                    "start_date": row["start_date"], "members": [],
+                })
+                group["members"].append((row["school_year"], cid))
+        group_options = sorted(groups.values(), key=lambda row: (row["start_date"], row["name"]))
         codes = sorted({code for row in individual for code in row["prefectures"]})
         return {
             "school_year": year,
@@ -464,31 +472,42 @@ class GameScreenData:
             )
         if mode == ADVANCE_COMPETITION_START:
             upcoming = self.upcoming_competitions()
-            if school_year is not None and int(school_year) != upcoming["school_year"]:
-                raise ValueError("今年度の大会を選んでください")
             if not upcoming["individual"]:
                 raise ValueError(NO_UPCOMING_COMPETITIONS)
             key = "competition_group" if competition_group else "competition_id"
             options = upcoming["groups"] if competition_group else upcoming["individual"]
+            option_year = int(school_year) if school_year is not None else None
             selected = next(
-                (row for row in options if row[key] == (competition_group or competition_id)), None,
+                (row for row in options
+                 if row[key] == (competition_group or competition_id)
+                 and (option_year is None or row.get("school_year", upcoming["school_year"]) == option_year)),
+                None,
             )
             if selected is None:
-                raise ValueError("今年度の、まだ始まっていない大会を選んでください")
-            competition_ids = selected.get("competition_ids", [competition_id])
-            season = _seasons(self.state)[upcoming["school_year"]]
+                raise ValueError("候補から、まだ始まっていない大会を選んでください")
+            members = selected["members"] if competition_group else [(selected["school_year"], competition_id)]
+            seasons = _seasons(self.state)
+            competitions = [(seasons[year], cid) for year, cid in members]
             previous_day = self.config["advance"].get("competition_start_previous_day", False)
             offset = timedelta(days=int(previous_day))
             if not isinstance(self.state, CareerState):
-                target = min(target, school_year_end(season.year))
+                target = min(target, school_year_end(self.state.year))
+            stop_message = ""
 
             def check_competition_start(state) -> str:
-                match_day = (state.current_date + offset).isoformat()
-                dates = (first_match_day(season, cid) for cid in competition_ids)
-                return STOP_COMPETITION_START if min(filter(None, dates), default="") == match_day else ""
+                nonlocal stop_message
+                dates = (first_match_day(season, cid) for season, cid in competitions)
+                first_day = min(filter(None, dates), default="")
+                if not first_day or first_day > (state.current_date + offset).isoformat():
+                    return ""
+                today_iso = state.current_date.isoformat()
+                if first_day < today_iso:
+                    stop_message = f'{selected["name"]}はすでに始まっています'
+                else:
+                    opening = "今日" if first_day == today_iso else "明日"
+                    stop_message = f'{selected["name"]}が{opening}から始まります'
+                return STOP_COMPETITION_START
 
-            opening = "明日" if previous_day else "今日"
-            stop_message = f'{selected["name"]}が{opening}から始まります'
             if check_competition_start(self.state):
                 return self._advanced(start, {}, STOP_COMPETITION_START, stop_message)
             checks.append(check_competition_start)

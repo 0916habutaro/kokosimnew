@@ -166,7 +166,8 @@ class CompetitionStartTests(unittest.TestCase):
             "first": ("夏の架空甲県大会", "summer_local_qualifier"),
             "started": ("架空春季大会", "spring_prefectural"),
             "national": ("架空全国大会", "national_championship"),
-            "next_year": ("翌年度の架空大会", "spring_prefectural"),
+            "next_year": ("翌年度の架空春季大会", "spring_prefectural"),
+            "april": ("4月の架空春季大会", "spring_prefectural"),
         }
         repo = SimpleNamespace(competitions={
             cid: {"competition_name": name, "competition_type": kind}
@@ -230,18 +231,52 @@ class CompetitionStartTests(unittest.TestCase):
         self.assertEqual("2026-07-08",
                          result["header"]["upcoming_competitions"]["groups"][0]["start_date"])
 
-    def test_empty_after_last_competition_even_if_next_year_already_loaded(self):
-        self.season.current_date = date(2027, 3, 30)
-        self.seasons[2027] = FixtureSeason(2027, "2027-03-30", self.service.repo, {
-            "next_year": "2027-04-02",
+    def load_next_season(self, today):
+        self.season.current_date = date.fromisoformat(today)
+        self.seasons[2027] = FixtureSeason(2027, today, self.service.repo, {
+            "next_year": "2027-03-13", "april": "2027-04-02",
         })
+        match = self.seasons[2027].add_match("next_year", "2027-03-13")
         self.set_career()
+        return match
+
+    def test_march_candidates_include_next_year_spring_but_exclude_april(self):
+        self.load_next_season("2027-02-28")
+        self.assertEqual([], self.data.upcoming_competitions()["individual"])
+        self.data.session.state.next_day()
+        upcoming = self.data.upcoming_competitions()
+        self.assertEqual([(2027, "next_year")], [
+            (row["school_year"], row["competition_id"]) for row in upcoming["individual"]
+        ])
+        group = upcoming["groups"][0]
+        self.assertEqual("spring_prefectural", group["competition_group"])
+        self.assertEqual("2027-03-13", group["start_date"])
+        self.assertEqual([(2027, "next_year")], group["members"])
+
+    def test_march_opening_is_selectable_individually_and_as_group(self):
+        for choice in (
+            {"competition_id": "next_year", "school_year": 2027},
+            {"competition_group": "spring_prefectural"},
+        ):
+            with self.subTest(choice=choice):
+                match = self.load_next_season("2027-03-10")
+                result = self.data.advance("competition_start", **choice)
+                self.assertEqual("2027-03-13", result["to_date"])
+                self.assertEqual("competition_start", result["stopped_reason"])
+                self.assertEqual("pending", match.status)
+
+    def test_empty_after_last_march_opening_until_year_turns(self):
+        self.load_next_season("2027-03-31")
         self.assertEqual(
             {"school_year": 2026, "groups": [], "individual": [], "prefectures": []},
             self.data.header()["upcoming_competitions"],
         )
         with self.assertRaisesRegex(ValueError, "今年度にこれから始まる大会はありません"):
-            self.data.advance("competition_start", competition_id="next_year")
+            self.data.advance("competition_start", competition_id="april")
+        self.load_next_season("2027-04-01")
+        self.assertEqual(["april"], [
+            row["competition_id"] for row in self.data.upcoming_competitions()["individual"]
+        ])
 
     def test_previous_day_can_be_today(self):
         self.first_match.match_date = "2026-07-02"
@@ -268,6 +303,15 @@ class CompetitionStartTests(unittest.TestCase):
         result = self.data.advance("competition_start", competition_id="first")
         self.assertEqual("2026-07-05", result["to_date"])
         self.assertEqual("competition_start", result["stopped_reason"])
+
+    def test_stops_when_revised_opening_date_has_already_passed(self):
+        def revise_opening(_step):
+            self.first_match.match_date = "2026-07-01"
+
+        result = self.data.advance("competition_start", competition_id="first", on_day=revise_opening)
+        self.assertEqual("2026-07-02", result["to_date"])
+        self.assertEqual("competition_start", result["stopped_reason"])
+        self.assertEqual("夏の架空甲県大会はすでに始まっています", result["stop_message"])
 
 
 class ScreenApiTests(unittest.TestCase):
