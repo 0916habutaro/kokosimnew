@@ -150,17 +150,14 @@ def summer_history(path: Path = ROOT / "historical_data" / "koshien_entrants.csv
 
 def initial_summer_reputation(root: Path = ROOT) -> dict:
     """直近3年の夏の甲子園代表校を、乱数加点前の評判で集計する。"""
-    from game_core.school_reputation import PRIOR_RESULTS, _rows, reputation_for
+    from game_core.school_reputation import PRIOR_RESULTS, _rows, reputation_for, summer_representatives
 
     reputation = reputation_for(str(root))
     last_year = int(reputation.config["reference_year"]) - 1
     first_year = last_year - 2
     history = root / "historical_data"
     entrants = _rows(history / "koshien_entrants.csv")
-    representatives = {
-        row["school_id"] for row in entrants
-        if row["kind"] == "summer" and row["status"] == "played" and first_year <= int(row["year"]) <= last_year
-    }.intersection(reputation.school_ids)
+    representatives = summer_representatives(entrants, first_year, last_year).intersection(reputation.school_ids)
     ever = {row["school_id"] for row in entrants}
     ever.update(row["school_id"] for row in _rows(history / "koshien_records.csv"))
     autumn_top = {

@@ -10,6 +10,7 @@
 最後に全校に小さな乱数。
 2025年夏の地方大会に連合チームで出た学校・出なかった学校（``bottom_if_2025_summer``）は、
 ほかの点にかかわらず全国の最も下にまとめて置く（その中は点の順）。
+直近の夏の代表校には初期評判の下限（``recent_summer_floor``）を適用する。
 重みは ``config/abilities/school_reputation_v1.json``。
 
 評判の順位を、入部品質の学校成分（``school_intake_v1`` の ``program_component``）と
@@ -21,6 +22,7 @@ from __future__ import annotations
 import csv
 from collections import defaultdict
 from functools import lru_cache
+from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -47,6 +49,15 @@ def _rows(path: Path) -> list[dict]:
         return []
     with path.open(encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+def summer_representatives(entrants: list[dict], first_year: int, last_year: int) -> set[str]:
+    """指定期間に夏の甲子園へ出場した学校。"""
+    return {
+        row["school_id"] for row in entrants
+        if row["school_id"] and row["kind"] == "summer" and row["status"] == "played"
+        and first_year <= int(row["year"]) <= last_year
+    }
 
 
 def koshien_game_records(history: Path, first: int, last: int) -> dict[str, tuple[int, int]]:
@@ -102,6 +113,15 @@ class SchoolReputation:
         self._add_summer_local(root / "historical_data", prefecture_of, win_rates)
         # 学校ID → 最も下に置く理由（"union" 連合チーム、"absent" 出なかった）
         self.bottom = self._bottom_schools(root)
+        self._minimum_share = 0.0
+        self._protected_schools: set[str] = set()
+        if floor := self.config.get("recent_summer_floor"):
+            year = int(self.config["reference_year"])
+            self._minimum_share = float(dict(self.config["rank_labels"])[floor["rank"]])
+            self._protected_schools = summer_representatives(
+                _rows(root / "historical_data" / "koshien_entrants.csv"),
+                year - int(floor["years"]), year - 1,
+            ).intersection(self.school_ids)
         self._by_seed: dict[int | None, tuple[dict[str, float], dict[str, float]]] = {}
 
     def _decay(self, year: int) -> float:
@@ -352,6 +372,12 @@ class SchoolReputation:
                 school_id not in self.bottom, scores[school_id], school_id,
             ))
             count = len(order)
+            if self._protected_schools:
+                limit = math.ceil(self._minimum_share * count - 0.5)
+                # C未満の枠を対象外の学校で埋め、その上下で元の順位を保つ。
+                unprotected = (sid for sid in order if sid not in self._protected_schools)
+                below = set(islice(unprotected, limit))
+                order.sort(key=lambda sid: sid not in below)
             # 順位（下から）の割合 → 正規分布の z
             share = {school_id: (index + 0.5) / count for index, school_id in enumerate(order)}
             self._by_seed[base_seed] = (scores, share)

@@ -80,7 +80,40 @@ class ReputationTests(unittest.TestCase):
             reputation = SchoolReputation(root)
 
         self.assertGreater(reputation.program_z(representative, None), reputation.program_z(other, None))
-        self.assertEqual(("D", "E"), (reputation.rank(representative, None), reputation.rank(other, None)))
+        labels = [rank for rank, _ in reputation.config["rank_labels"]]
+        self.assertLessEqual(labels.index(reputation.rank(representative, None)),
+                             labels.index(reputation.rank(other, None)))
+
+    def test_recent_summer_representatives_have_a_floor_within_the_national_rank_slots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config/abilities"
+            config.mkdir(parents=True)
+            for name in ("school_reputation_v1.json", "school_intake_v1.json"):
+                shutil.copy(ROOT / "config/abilities" / name, config / name)
+            schools = [f"SCHX{n:02}" for n in range(1, 21)]
+            _write(root / "data/master/schools.csv", ("school_id", "prefecture_code"),
+                   [(school, "99") for school in schools])
+            first, second, older, withdrawn, spring, *_, strong = schools
+            _write(root / "historical_data/koshien_entrants.csv", ("school_id", "kind", "year", "status"), [
+                (first, "summer", 2023, "played"),
+                (second, "summer", 2025, "played"),
+                (older, "summer", 2022, "played"),
+                (withdrawn, "summer", 2024, "withdrawn"),
+                (spring, "spring", 2025, "played"),
+                (strong, "summer", 2024, "played"),
+            ])
+            reputation = SchoolReputation(root)
+
+        # 点差を広く取り、順位枠の並べ替えと乱数による入れ替わりを切り分ける。
+        reputation.base = {school: 10.0 * index for index, school in enumerate(schools)}
+        reputation.bottom[second] = "union"
+        for seed in (None, 7):
+            with self.subTest(seed=seed):
+                order = sorted(schools, key=lambda school: reputation.program_z(school, seed))
+                self.assertEqual(schools[2:18] + [second, first, *schools[18:]], order)
+                self.assertEqual({"C"}, {reputation.rank(school, seed) for school in (first, second)})
+                self.assertEqual("B", reputation.rank(strong, seed))
 
     def test_career_wins_and_titles_do_not_change_initial_reputation(self):
         with tempfile.TemporaryDirectory() as tmp:
