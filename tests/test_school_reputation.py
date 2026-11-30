@@ -65,6 +65,23 @@ class ReputationTests(unittest.TestCase):
             self.reputation._decay(2026 - self.reputation.config["recency_half_life_years"]),
         )
 
+    def test_recent_summer_representation_raises_reputation_within_a_prefecture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config/abilities"
+            config.mkdir(parents=True)
+            for name in ("school_reputation_v1.json", "school_intake_v1.json"):
+                shutil.copy(ROOT / "config/abilities" / name, config / name)
+            representative, other = "SCHX1", "SCHX2"
+            _write(root / "data/master/schools.csv", ("school_id", "prefecture_code"),
+                   [(representative, "99"), (other, "99")])
+            _write(root / "historical_data/koshien_entrants.csv", ("school_id", "kind", "year", "status"),
+                   [(representative, "summer", 2025, "played")])
+            reputation = SchoolReputation(root)
+
+        self.assertGreater(reputation.program_z(representative, None), reputation.program_z(other, None))
+        self.assertEqual(("D", "E"), (reputation.rank(representative, None), reputation.rank(other, None)))
+
     def test_career_wins_and_titles_do_not_change_initial_reputation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -102,7 +102,7 @@ class SchoolReputation:
         self._add_summer_local(root / "historical_data", prefecture_of, win_rates)
         # 学校ID → 最も下に置く理由（"union" 連合チーム、"absent" 出なかった）
         self.bottom = self._bottom_schools(root)
-        self._by_seed: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
+        self._by_seed: dict[int | None, tuple[dict[str, float], dict[str, float]]] = {}
 
     def _decay(self, year: int) -> float:
         age = int(self.config["reference_year"]) - int(year)
@@ -337,15 +337,16 @@ class SchoolReputation:
             ratings[keys[1]] = low - change
         return ratings
 
-    def _for_seed(self, base_seed: int) -> tuple[dict[str, float], dict[str, float]]:
+    def _for_seed(self, base_seed: int | None) -> tuple[dict[str, float], dict[str, float]]:
         if base_seed not in self._by_seed:
-            noise = self.config["noise"]
-            scores = {
-                school_id: self.base.get(school_id, 0.0) + rng_for(
-                    base_seed, self.config["rng_namespace"].format(school_id=school_id),
-                ).uniform(0.0, float(noise["max"]))
-                for school_id in self.school_ids
-            }
+            scores = {school_id: self.base.get(school_id, 0.0) for school_id in self.school_ids}
+            if base_seed is not None:
+                noise = float(self.config["noise"]["max"])
+                namespace = self.config["rng_namespace"]
+                for school_id in scores:
+                    scores[school_id] += rng_for(
+                        base_seed, namespace.format(school_id=school_id),
+                    ).uniform(0.0, noise)
             # 連合チーム・出なかった学校は最も下にまとめる（その中は点の順）
             order = sorted(scores, key=lambda school_id: (
                 school_id not in self.bottom, scores[school_id], school_id,
@@ -359,15 +360,15 @@ class SchoolReputation:
     def score(self, school_id: str, base_seed: int) -> float | None:
         return self._for_seed(base_seed)[0].get(school_id)
 
-    def program_z(self, school_id: str, base_seed: int) -> float | None:
-        """入部品質の学校成分。学校マスターにない学校は None（いつもの乱数を使う）。"""
+    def program_z(self, school_id: str, base_seed: int | None) -> float | None:
+        """入部品質の学校成分。学校マスターにない学校は None。base_seed が None なら乱数加点前の順位を使う。"""
         share = self._for_seed(base_seed)[1].get(school_id)
         if share is None:
             return None
         return self._mean + self._stddev * NormalDist().inv_cdf(share)
 
-    def rank(self, school_id: str, base_seed: int) -> str:
-        """画面に出す評判のランク（S〜E）。"""
+    def rank(self, school_id: str, base_seed: int | None) -> str:
+        """評判のランク（S〜E）。None は比較用の乱数加点前のランク。"""
         share = self._for_seed(base_seed)[1].get(school_id)
         if share is None:
             return ""
