@@ -278,6 +278,17 @@ if __name__ == "__main__":
 
 
 class PrefectureCorrelationTests(unittest.TestCase):
+    def test_prefecture_report_compares_member_counts_to_high_rank_shares(self):
+        members = {f"{code}{i}": code for code, count in (("91", 2), ("92", 4), ("93", 8))
+                   for i in range(count)}
+        ranks = {school: "B" for school in ("910", "920", "930")}
+        row = prefecture_reputation(ranks, members, {}, {})
+        self.assertEqual(-1.0, row["member_share_correlation"])
+        row["prefecture_floor_count"] = 2
+        shown = format_report("架空", {2026: {"prefecture_reputation": row}})
+        self.assertIn("加盟校数と評判S〜Bの割合の順位相関 -1.000", shown)
+        self.assertIn("県大会の県の強さの係数が下限に達した県 2県", shown)
+
     def test_prefecture_reputation_uses_members_and_rank_means(self):
         members = {f"{code}{i}": code for code in ("91", "92", "93") for i in range(4)}
         ranks = {"910": "S", "911": "B", "912": "B", "913": "B",

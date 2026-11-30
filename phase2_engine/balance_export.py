@@ -142,6 +142,8 @@ LABELS = {
     "periods": "5年ごと",
     "prefecture_reputation": "都道府県別の評判と主力の強さ",
     "high_share_correlation": "県の強さとS〜Bの割合の順位相関",
+    "member_share_correlation": "加盟校数とS〜Bの割合の順位相関",
+    "prefecture_floor_count": "県大会の県の強さの係数が下限に達した県",
     "high_count": "評判S〜Bの校数", "high_share": "評判S〜Bの割合",
     "rank_spread": "主力の強さの県平均の標準偏差",
     "b_spread_min_three": "Bの主力の強さ（3校以上）の県平均",
@@ -217,8 +219,10 @@ def label(path) -> str:
 
 def unit(path) -> str:
     leaf, parent = path[-1], path[0]
-    if leaf == "high_share_correlation":
+    if leaf in ("high_share_correlation", "member_share_correlation"):
         return ""
+    if leaf == "prefecture_floor_count":
+        return "県"
     if leaf == "change_z":
         return "z"
     if (any(word in leaf for word in ("share", "success", "average", "rate", "accuracy")) or leaf in ("on_base", "pitched", "started")

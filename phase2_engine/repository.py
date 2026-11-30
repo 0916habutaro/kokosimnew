@@ -194,6 +194,10 @@ class DataRepository:
             prefecture_code=s.get("prefecture_code", ""),
         )
 
+    def hardball_school_prefectures(self) -> dict[str, str]:
+        """硬式加盟校の学校ID → 都道府県コード。"""
+        return {school: self.schools[school].get("prefecture_code", "") for school in self.school_to_program}
+
     def param(self, stage_id: str, name: str, group_id: str = "", default=None):
         rows = self.params_by_stage_group.get((stage_id, group_id), []) if group_id else self.params_by_stage.get(stage_id, [])
         for r in rows:
