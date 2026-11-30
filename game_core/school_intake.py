@@ -193,6 +193,10 @@ class SchoolIntakeModel:
         # 学校・入学年度ごとに1つの値（乱数の生成器はつくらない）
         cohort_z = gauss_for(base_seed, cohort_namespace,
                              float(cohort["mean"]), float(cohort["stddev"]))
+        if tail := cohort.get("public_upper_tail"):
+            threshold = float(tail["threshold_z"])
+            if cohort_z > threshold and self._ownership_of(school_id) in self._load_public_types():
+                cohort_z = threshold + (cohort_z - threshold) * float(tail["excess_weight"])
         combined = (
             program_z * float(program["weight"])
             + cohort_z * float(cohort["weight"])

@@ -6,6 +6,7 @@ import statistics
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from game_core.abilities import PlayerAbilityGenerator
 from game_core.players import Player
@@ -496,6 +497,32 @@ class PrefectureComponentTests(unittest.TestCase):
         self.model.params["quality_model"].pop("prefecture_component")
         plain = self.model.profile(school_id="SCH-A", entry_year=2026, base_seed=7)
         self.assertAlmostEqual(plain.intake_quality_z + 0.4, profile.intake_quality_z, places=5)
+
+
+class PublicCohortTailTests(unittest.TestCase):
+    def test_compresses_only_the_excess_for_public_schools(self):
+        model = SchoolIntakeModel(CONFIG_DIR)
+        model.params = json.loads(json.dumps(model.params))
+        model.params["quality_model"] = {
+            "program_component": {"mean": 0, "stddev": 1, "weight": 0},
+            "cohort_component": {"mean": 0, "stddev": 1, "weight": 1,
+                                 "public_upper_tail": {"threshold_z": 1, "excess_weight": 0.25}},
+            "combined_clip": {"min": -5, "max": 5},
+        }
+        owners = {"FAKE-PREF": "prefectural", "FAKE-CITY": "municipal",
+                  "FAKE-PRIVATE": "private", "FAKE-NATIONAL": "national"}
+        model.ownership = owners.__getitem__
+        for school, raw_z, expected in (
+            ("FAKE-PREF", 3, 1.5), ("FAKE-CITY", 2, 1.25),
+            ("FAKE-PREF", 1, 1), ("FAKE-CITY", -2, -2),
+            ("FAKE-PRIVATE", 3, 3), ("FAKE-NATIONAL", 3, 3),
+        ):
+            with self.subTest(school=school, raw_z=raw_z), patch(
+                "game_core.school_intake.gauss_for", side_effect=[0, raw_z]
+            ):
+                profile = model.profile(school_id=school, entry_year=2030, base_seed=1)
+                self.assertEqual(profile.cohort_quality_z, expected)
+                self.assertEqual(profile.intake_quality_z, expected)
 
 
 class PublicComponentTests(unittest.TestCase):

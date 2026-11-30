@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
-from phase2_engine.balance_report import BalanceTally, average, format_report
+from phase2_engine.balance_report import (
+    BalanceTally, average, format_report, second_year_top8, second_year_top8_by_rank,
+)
 
 RANKINGS = {
     "batter_qualification": {"minimum_team_games": 1, "plate_appearances_per_team_game": 2.0},
@@ -34,6 +37,31 @@ def match(year, cid, a, b, score_a, score_b, inning, *, complete=True, sb=0, dp=
                          dict(player_id=f"{b}-B1", school_id=b, plate_appearances=4, at_bats=4,
                               hits=1, home_runs=0, passed_balls=pb)],
     }
+
+
+class SecondYearTop8Tests(unittest.TestCase):
+    def test_averages_the_best_eight_second_year_players_across_four_abilities(self):
+        players = [SimpleNamespace(academic_year=2, contact=80, power=70, speed=60, fielding=50)] * 7
+        players += [SimpleNamespace(academic_year=2, contact=90, power=80, speed=70, fielding=60)]
+        self.assertIsNone(second_year_top8(players[:7]))
+        players += [SimpleNamespace(academic_year=2, contact=60, power=60, speed=60, fielding=60),
+                    SimpleNamespace(academic_year=3, contact=99, power=99, speed=99, fielding=99)]
+        self.assertEqual(second_year_top8(players), 66.25)
+
+    def test_counts_ties_against_the_private_a_median_by_group_and_rank(self):
+        scores = {"P-1": 60, "P-2": 80, "P-3": 60, "G-1": 60, "G-2": 59,
+                  "G-3": 61, "G-4": 80, "N-1": 98}
+        ranks = {"P-1": "A", "P-2": "A", "P-3": "A", "G-1": "B", "G-2": "B",
+                 "G-3": "C", "G-4": "D", "G-5": "B", "N-1": "A"}
+        group_of = lambda school: {"P": "私立", "G": "公立"}.get(school[0])
+        report = second_year_top8_by_rank(scores, ranks, group_of)
+        self.assertEqual(report["private_a_median"], 60)
+        self.assertEqual(report["by_group"]["公立"]["B"], {"eligible_schools": 2, "at_least_private_a": 1})
+        self.assertEqual(report["by_group"]["私立"]["A"], {"eligible_schools": 3, "at_least_private_a": 3})
+        self.assertEqual(report["by_group"]["公立"]["E"], {"eligible_schools": 0, "at_least_private_a": 0})
+        self.assertIn("B 1／2校", format_report("架空", {2026: {"second_year_top8": report}}))
+        missing = second_year_top8_by_rank({"G-1": 60}, ranks, group_of)
+        self.assertIsNone(missing["by_group"]["公立"]["B"]["at_least_private_a"])
 
 
 class BalanceTallyTests(unittest.TestCase):

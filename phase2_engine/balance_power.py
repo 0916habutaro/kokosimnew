@@ -278,7 +278,8 @@ def period_metrics(appearances: dict[str, dict[int, set]], century: set, years: 
         rows = newcomer_metrics(appearances, century, chosen, is_public)
         cell = {kind: {"tournaments": row["tournaments"], "all_entrants": row["all_entrants"],
                        "public_share": _share(row["public"], row["all_entrants"]),
-                       "newcomer_share": row["newcomer_share"]} for kind, row in rows.items()}
+                       "newcomer_share": row["newcomer_share"],
+                       "newcomer_public_share": row["newcomer_public_share"]} for kind, row in rows.items()}
         summers = Counter(school for y in chosen.get(SUMMER_KIND, ())
                           for school in appearances.get(SUMMER_KIND, {}).get(y, ()))
         cell["dominant_4of5"] = len({prefecture_of(school) for school, times in summers.items()
@@ -1111,8 +1112,15 @@ def format_turnover(game: dict, actual: dict) -> list[str]:
                 + f"（{c['schools']:.0f}校年）" for group, c in gap[band].items()))
     for label, periods in (("ゲーム", game.get("periods") or {}), ("実際", actual.get("periods") or {})):
         for span, cell in periods.items():
-            parts = [f"{kind} 公立 {cell[kind]['public_share']:.1%}・初めて出る公立 {cell[kind]['newcomer_share']:.1%}"
-                     f"（{cell[kind]['all_entrants']:.0f}校）" for kind in (SUMMER_KIND, SPRING_KIND) if kind in cell]
+            parts = []
+            for kind in (SUMMER_KIND, SPRING_KIND):
+                if kind not in cell:
+                    continue
+                row = cell[kind]
+                within_public = row.get("newcomer_public_share")
+                details = f"、公立のうち {within_public:.1%}" if within_public is not None else ""
+                parts.append(f"{kind} 公立 {row['public_share']:.1%}・新顔の公立 {row['newcomer_share']:.1%}"
+                             f"（出場 {row['all_entrants']:.0f}校{details}）")
             lines.append(f"  5年ごと {label} {span}：" + "　".join(parts)
                          + f"　1校が4回以上の県 {cell.get('dominant_4of5', 0):.4g}")
     strength = game.get("strength") or {}

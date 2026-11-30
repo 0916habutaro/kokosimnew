@@ -11,7 +11,7 @@ from historical_results.summer_local import finishes as local_finishes
 from phase2_engine import balance_power
 from phase2_engine.balance_power import (
     PowerTally, UpsetCounter, dynasty_metrics, entry_rates, format_power, merge_seeds, newcomer_metrics,
-    origin_metrics, prefecture_reputation,
+    origin_metrics, period_metrics, prefecture_reputation,
     prior_ranks, spread_by_prefecture,
 )
 from phase2_engine.balance_report import MAIN_BATTER, MAIN_PITCHER, POWER_KEY, average, format_report, starter_strength
@@ -244,6 +244,11 @@ class TurnoverTests(unittest.TestCase):
         out = newcomer_metrics(appearances, century, {"夏": [2026], "春": [2026]}, lambda s: not s.endswith("X"))
         # 11A は16年前（新顔）、11B は15年前（新顔でない）。11X は私立
         self.assertEqual((out["夏"]["all_entrants"], out["夏"]["public"], out["夏"]["newcomers"]), (3, 2, 1))
+        public = lambda school: not school.endswith("X")
+        period = period_metrics(appearances, century, {"夏": [2026], "春": [2026]},
+                                public, lambda school: school[:2], 2026)["2026〜2030"]
+        self.assertAlmostEqual(period["夏"]["newcomer_share"], 0.3333)
+        self.assertEqual(period["夏"]["newcomer_public_share"], 0.5)
         # 春：11D は21世紀枠なので数えない。11C は前の出場が21世紀枠だけなので新顔
         self.assertEqual((out["春"]["all_entrants"], out["春"]["newcomers"]), (1, 1))
         # 21世紀枠で出た学校の夏の出場は数える（翌年の夏は新顔でない）
