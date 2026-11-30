@@ -363,8 +363,11 @@ def prefecture_reputation(ranks: dict[str, str], members: dict[str, str],
     rate_ranks = _average_ranks({code: rates.get(code, 0.5) for code in shares})
     share_ranks = _average_ranks(shares)
     correlation = _spearman([(rate_ranks[code], share_ranks[code]) for code in shares])
+    member_ranks = _average_ranks({code: row["members"] for code, row in rows.items()})
+    member_correlation = _spearman([(member_ranks[code], share_ranks[code]) for code in shares])
     return {
         "high_share_correlation": round(correlation, 3) if correlation is not None else None,
+        "member_share_correlation": round(member_correlation, 3) if member_correlation is not None else None,
         "rank_spread": {rank: {"prefectures": len(values), "stdev": round(statistics.pstdev(values), 3)}
                         for rank, values in means.items() if len(values) >= 2},
         "b_spread_min_three": {"prefectures": len(b_means),
@@ -394,6 +397,11 @@ def format_prefecture_reputation(report: dict, *, show_prefectures: bool) -> lis
     correlation = report["high_share_correlation"]
     lines = ["  県の強さと評判S〜Bの割合の順位相関 "
              + (f"{correlation:.3f}" if correlation is not None else "—")]
+    if "member_share_correlation" in report:
+        value = report["member_share_correlation"]
+        lines.append("  加盟校数と評判S〜Bの割合の順位相関 " + (f"{value:.3f}" if value is not None else "—"))
+    if "prefecture_floor_count" in report:
+        lines.append(f"  県大会の県の強さの係数が下限に達した県 {report['prefecture_floor_count']:g}県")
     if (gap := report.get("historical_top_strength_gap")) is not None:
         lines.append(f"  史実の上位・下位10県の最強校の総合の差 {gap:.2f}")
     spread = report["rank_spread"]

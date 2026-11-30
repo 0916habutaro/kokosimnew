@@ -1627,7 +1627,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     from .screen.player_records import union_partners
 
     repo = DataRepository(ROOT / "data")
-    members = {school: repo.team(school).prefecture_code for school in repo.school_to_program}
+    members = repo.hardball_school_prefectures()
     historical_rates = actual_prefecture_rates()
     tally = BalanceTally(competition_kinds(repo), summer_history(),
                          _load_json(ROOT / "config" / "stats" / "player_rankings_v1.json"),
@@ -1721,6 +1721,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                     power.add_strength(today.year, state.reputation.values, overall)
                     prefectures = prefecture_reputation(power.ranks, members,
                                                         state.reputation.prefecture_rates(), starters)
+                    prefectures["prefecture_floor_count"] = state.reputation.prefecture_floor_count(
+                        prefectures["prefectures"])
                     if today.year == state.rosters.first_year:
                         prefectures["historical_top_strength_gap"] = prefecture_top_strength_gap(
                             overall, members, historical_rates)

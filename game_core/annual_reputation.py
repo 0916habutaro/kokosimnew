@@ -1,7 +1,7 @@
 """セーブごとの学校評判。確定した大会を一度だけ、翌4月の入学前に反映する。"""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 import math
 from pathlib import Path
@@ -108,6 +108,9 @@ class AnnualReputation:
                      or not 0 <= float(rule.get('min_factor', 0.0)) <= 1):
             raise ValueError('annual reputation prefecture_strength needs 0<decay<=1, finite scale, '
                              'shrink_games >= 0 and 0<=min_factor<=1')
+        if not 0 <= float(rule.get('member_count_power', 0.0)) < math.inf:
+            raise ValueError('annual reputation prefecture_strength needs a nonnegative finite member_count_power')
+        self._member_weights: dict[str, float] | None = None
         self.rank_labels = initial.config['rank_labels']
         self.mean, self.stddev = initial._mean, initial._stddev
         self.edits = {}
@@ -195,7 +198,10 @@ class AnnualReputation:
                     continue
                 ctype = competition['competition_type']
                 if ctype in self._prefecture_rule().get('weighted_competition_types', ()):
-                    points = {sid: p * self.prefecture_factor(_prefecture(season, sid)) for sid, p in points.items()}
+                    member_weights = self._prefecture_member_weights(season.repo)
+                    for sid, value in points.items():
+                        code = _prefecture(season, sid)
+                        points[sid] = value * self.prefecture_factor(code) * member_weights.get(code, 1.0)
                 self.pending[key] = (max(completed), {sid: p * weight for sid, p in points.items()})
                 if ctype in KOSHIEN_TYPES:
                     self.__dict__.setdefault('prefecture_pending', {})[key] = (
@@ -209,6 +215,18 @@ class AnnualReputation:
 
     def _prefecture_rule(self) -> dict:
         return self.config.get('prefecture_strength') or {}
+
+    def _prefecture_member_weights(self, repo) -> dict[str, float]:
+        power = float(self._prefecture_rule().get('member_count_power', 0.0))
+        if not power:
+            return {}
+        if self._member_weights is None:
+            counts = Counter(code for code in repo.hardball_school_prefectures().values() if code)
+            total = sum(counts.values())
+            prefectures = len(counts)
+            self._member_weights = {code: (count * prefectures / total) ** power
+                                    for code, count in counts.items()}
+        return self._member_weights
 
     def prefecture_rates(self) -> dict[str, float]:
         return prefecture_rates(self.prefecture_wins, self.prefecture_games,
@@ -234,6 +252,11 @@ class AnnualReputation:
         scale = float(rule.get('scale', 0.0))
         floor = float(rule.get('min_factor', 0.0))
         return max(floor, 1.0 + scale * (self.prefecture_rate(code) - 0.5)) if code else 1.0
+
+    def prefecture_floor_count(self, prefectures) -> int:
+        """県の強さの係数が下限に達した県の数。加盟校数の重みを掛ける前に数える。"""
+        floor = float(self._prefecture_rule().get('min_factor', 0.0))
+        return sum(self.prefecture_factor(code) <= floor for code in prefectures if code)
 
     def _update_prefectures(self, day: date) -> None:
         """4月1日：県の強さの勝ち・試合に decay を掛け、前の日までに終わった甲子園の県どうしの試合を足す。"""

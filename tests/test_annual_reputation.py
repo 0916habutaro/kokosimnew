@@ -286,6 +286,22 @@ class PrefectureStrengthTests(unittest.TestCase):
         weight = book.config['competition_weights']['autumn_regional']
         self.assertAlmostEqual(book.config['finish_points']['champion'] * weight, points['SCH-S'])
 
+    def test_prefectural_points_can_be_weighted_by_hardball_member_count(self):
+        book = self.book()
+        book.config['prefecture_strength']['member_count_power'] = 0.5
+        members = {**dict.fromkeys(('SCH-S', 'SCH-S2'), '98'),
+                   **{f'SCH-W{i}': '99' for i in range(8)}, 'SCH-UNKNOWN': ''}
+        local = prefecture_season('summer_local_qualifier')
+        local.repo.hardball_school_prefectures = lambda: members
+        book.collect({2026: local})
+        _, points = book.pending[(2026, 'CUP')]
+        self.assertAlmostEqual(1.5 * (2 / 5) ** 0.5, points['SCH-S'])
+        self.assertAlmostEqual(0.6 * 0.5 * (8 / 5) ** 0.5, points['SCH-W'])
+
+        book.collect({2027: prefecture_season('autumn_regional')})
+        _, regional_points = book.pending[(2027, 'CUP')]
+        self.assertAlmostEqual(book.config['competition_weights']['autumn_regional'], regional_points['SCH-S'])
+
     def test_koshien_games_update_strength_without_same_prefecture_games(self):
         book = self.book()
         book.collect({2026: prefecture_season('national_championship', matches=[
@@ -305,3 +321,4 @@ class PrefectureStrengthTests(unittest.TestCase):
         book.config['prefecture_strength'] = {**book.config['prefecture_strength'], 'scale': 10.0, 'min_factor': 0.2}
         self.assertAlmostEqual(0.2, book.prefecture_factor('99'))            # 1＋10×(0.25−0.5) は負
         self.assertAlmostEqual(3.5, book.prefecture_factor('98'))
+        self.assertEqual(1, book.prefecture_floor_count(('98', '99', '')))
