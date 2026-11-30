@@ -51,6 +51,7 @@ CATEGORIES = (
     (("substitutions",), "采配"), (("lineup",), "采配"), (("lineup_changes",), "采配"),
     (("splits",), "打撃"), (("platoon_within",), "打撃"),
     (("rosters",), "選手"), (("recruitment",), "選手"), (("sizes",), "部員"), (("reputation_top50",), "評判"),
+    (("prefecture_reputation",), "評判"),
     (("unions",), "連合"), (("summer_union_history",), "連合"),
     (("prefectural_entry",), "大会の方式"), (("summer_seeds",), "大会の方式"), (("spring_seeds",), "大会の方式"),
     (("autumn_seeds",), "大会の方式"), (("selection",), "大会の方式"),
@@ -139,6 +140,12 @@ LABELS = {
     "entry_rates": "直前の県内順位の帯ごとの1校あたりの確率", "best4_rate": "県ベスト4に入る確率",
     "champion_rate": "代表校になる確率", "ownership_gap": "評判の県内順位の帯ごとの公立・私立（ゲームのみ）",
     "periods": "5年ごと",
+    "prefecture_reputation": "都道府県別の評判と主力の強さ",
+    "high_share_correlation": "県の強さとS〜Bの割合の順位相関",
+    "high_count": "評判S〜Bの校数", "high_share": "評判S〜Bの割合",
+    "rank_spread": "主力の強さの県平均の標準偏差",
+    "b_spread_min_three": "Bの主力の強さ（3校以上）の県平均",
+    "historical_top_strength_gap": "史実の上位・下位10県の最強校の総合の差",
     "prefecture_correlation": "都道府県の甲子園の勝率と史実の順位相関", "history_correlation": "史実（koshien_games）との順位相関",
     "all_years": "すべての年をまとめて", "first_year": "最初の年", "last_year": "最後の年", "noise_stdev": "試合数による揺れ", "true_stdev": "真の差の見積もり", "rank_rise": "県の順位の上がり方",
     "risen_15": "15位以上上がった県", "district_top": "地区1位の強さ", "top_mean": "平均", "top_stdev": "地区の差（5年の平均の散らばり）", "yearly_stdev": "年ごとの散らばり", "public_share": "公立の割合", "dominant_4of5": "1校が5年に4回以上出た県",
@@ -148,7 +155,7 @@ LABELS = {
 
 # 都道府県・地区ごとの内訳。Markdown の比較には出さない（CSV には出す）
 DETAIL_KEYS = frozenset(("by_prefecture", "rates", "prefectural_entry", "hosts", "entrants", "by_region",
-                         "prefecture_school_counts"))
+                         "prefecture_school_counts", "prefectures"))
 PREFECTURE_CODE = re.compile(r"\d{2}")
 ROUND_RE = re.compile(r"-MAIN-R(\d+)-")
 SUMMER_AREA_RE = re.compile(r"選手権(.+?)大会")
@@ -210,6 +217,8 @@ def label(path) -> str:
 
 def unit(path) -> str:
     leaf, parent = path[-1], path[0]
+    if leaf == "high_share_correlation":
+        return ""
     if leaf == "change_z":
         return "z"
     if (any(word in leaf for word in ("share", "success", "average", "rate", "accuracy")) or leaf in ("on_base", "pitched", "started")

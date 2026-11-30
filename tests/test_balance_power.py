@@ -11,10 +11,10 @@ from historical_results.summer_local import finishes as local_finishes
 from phase2_engine import balance_power
 from phase2_engine.balance_power import (
     PowerTally, UpsetCounter, dynasty_metrics, entry_rates, format_power, merge_seeds, newcomer_metrics,
-    origin_metrics,
+    origin_metrics, prefecture_reputation,
     prior_ranks, spread_by_prefecture,
 )
-from phase2_engine.balance_report import POWER_KEY, average, format_report
+from phase2_engine.balance_report import MAIN_BATTER, MAIN_PITCHER, POWER_KEY, average, format_report, starter_strength
 
 KINDS = {"LOC": "summer_local_qualifier", "KOS": "national_championship", "SEN": "national_invitational"}
 
@@ -278,6 +278,32 @@ if __name__ == "__main__":
 
 
 class PrefectureCorrelationTests(unittest.TestCase):
+    def test_prefecture_reputation_uses_members_and_rank_means(self):
+        members = {f"{code}{i}": code for code in ("91", "92", "93") for i in range(4)}
+        ranks = {"910": "S", "911": "B", "912": "B", "913": "B",
+                 "920": "B", "921": "B", "922": "B", "930": "D", "999": "S"}
+        starters = {"910": 75, "911": 60, "912": 62, "913": 64,
+                    "920": 65, "921": 66, "922": 67, "999": 90}
+        row = prefecture_reputation(ranks, members, {"91": 0.6, "92": 0.5, "93": 0.4}, starters)
+        self.assertEqual(1.0, row["high_share_correlation"])
+        self.assertEqual({"S": 1, "A": 0, "B": 3}, row["prefectures"]["91"]["high_counts"])
+        self.assertEqual(0.75, row["prefectures"]["92"]["high_share"])
+        self.assertEqual(4, row["prefectures"]["93"]["members"])
+        self.assertEqual({"schools": 3, "mean": 62}, row["prefectures"]["91"]["rank_strength"]["B"])
+        self.assertEqual({"prefectures": 2, "stdev": 2}, row["b_spread_min_three"])
+        report = format_report("架空", {2026: {"prefecture_reputation": row}})
+        self.assertIn("県の強さと評判S〜Bの割合の順位相関 1.000", report)
+        self.assertIn("92 4校 0/0/3 75.0%", report)
+
+    def test_starter_strength_uses_top_eight_batters_and_the_selected_ace(self):
+        batters = [SimpleNamespace(primary_position="SS", player_id=f"b{i}",
+                                   **dict.fromkeys(MAIN_BATTER, score))
+                   for i, score in enumerate([20] + [60] * 8)]
+        ace = SimpleNamespace(primary_position="P", player_id="p", **dict.fromkeys(MAIN_PITCHER, 70))
+        other = SimpleNamespace(primary_position="P", player_id="q", **dict.fromkeys(MAIN_PITCHER, 80))
+        self.assertEqual(64, starter_strength([*batters, other, ace], "p"))
+        self.assertIsNone(starter_strength([*batters[:7], ace], "p"))
+
     def test_rank_correlation_with_history_by_five_years(self):
         actual = {"01": 0.6, "02": 0.5, "03": 0.4, "04": 0.3}
         same = {"01": [6, 4], "02": [5, 5], "03": [4, 6], "04": [3, 7]}
