@@ -329,6 +329,18 @@ def validate_school_intake(
             "school intake: component squared weights must sum to 1.0"
         )
 
+    tail = quality["cohort_component"].get("public_upper_tail")
+    if tail is not None:
+        if not isinstance(tail, dict):
+            raise ValueError("school intake: cohort_component.public_upper_tail must be an object")
+        label = "school_intake.cohort_component.public_upper_tail"
+        threshold = _require_number(tail.get("threshold_z"), f"{label}.threshold_z")
+        weight = _require_number(tail.get("excess_weight"), f"{label}.excess_weight")
+        if not 0 <= threshold < float("inf"):
+            raise ValueError(f"{label}.threshold_z must be finite and >= 0")
+        if not 0 <= weight <= 1:
+            raise ValueError(f"{label}.excess_weight must be between 0 and 1")
+
     private = quality.get("private_component")
     if private is not None:
         points = private.get("z_by_share") if isinstance(private, dict) else None

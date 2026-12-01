@@ -98,9 +98,10 @@ import tempfile
 import time
 
 from . import balance_export
-from .balance_power import (PowerTally, actual_metrics, actual_prefecture_rates, format_power,
+from .balance_power import (REPUTATION_RANKS, PowerTally, actual_metrics, actual_prefecture_rates, format_power,
                             format_prefecture_reputation, merge_seeds, prefecture_reputation,
-                            prefecture_top_strength_gap, rank_map, rounds_left, total_rounds)
+                            prefecture_top_strength_gap, public_ownership_types, rank_map,
+                            rounds_left, school_group, total_rounds)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = "summer_local_qualifier"
@@ -1565,24 +1566,63 @@ def starter_strength(players, ace_id: str) -> float | None:
     return 0.6 * sum(batters[:8]) / 8 + 0.4 * pitching
 
 
+def second_year_top8(players):
+    """2年生を部員一覧の野手4項目の平均で並べ、上位8人の平均を取る。"""
+    from .screen.player_views import MEMBER_BATTER
+
+    scores = sorted((sum(getattr(player, key) for key, _ in MEMBER_BATTER) / len(MEMBER_BATTER)
+                     for player in players if player.academic_year == 2), reverse=True)
+    return statistics.mean(scores[:8]) if len(scores) >= 8 else None
+
+
+def second_year_top8_by_rank(scores, ranks, group_of):
+    """私立Aの中央値と、公私・評判別の対象校数および中央値以上の校数。"""
+    groups = {"公立": {rank: [] for rank in REPUTATION_RANKS},
+              "私立": {rank: [] for rank in REPUTATION_RANKS}}
+    for school, score in scores.items():
+        group = groups.get(group_of(school), {})
+        rank = ranks.get(school)
+        if rank in group:
+            group[rank].append(score)
+    private_a = groups["私立"]["A"]
+    median = statistics.median(private_a) if private_a else None
+    return {
+        "private_a_median": median,
+        "by_group": {
+            group: {rank: {"eligible_schools": len(values),
+                           "at_least_private_a": (sum(score >= median for score in values)
+                                                  if median is not None else None)}
+                    for rank, values in bands.items()}
+            for group, bands in groups.items()
+        },
+    }
+
+
 def team_strengths(state):
-    """(年度, 種) → 学校ごとの画面の総合と、主力の強さ。"""
+    """(年度, 種) → 学校ごとの画面の総合、主力および2年生上位8人の強さ。"""
     from .screen.school_views import SchoolAbilities
 
     weights = _load_json(ROOT / "config" / "screen" / "screen_v1.json")["school_overall_weights"]
     abilities = SchoolAbilities(ROOT / "config", weights, rosters=state.rosters)
 
-    def strengths(year: int, seed: int) -> tuple[dict[str, float], dict[str, float]]:
+    def strengths(year: int, seed: int) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
         book = state.rosters
-        overall, starters = {}, {}
+        overall, starters, top8 = {}, {}, {}
         for school in book.school_ids:
-            made = abilities.team(book.roster(year, school).players, year, seed)
+            roster = book.roster(year, school).players
+            made = abilities.team(roster, year, seed)
             if made is not None:
                 team, players = made
                 overall[school] = abilities.values(team)["overall"]
                 if (value := starter_strength(players, team.pitching_staff.ace_player_id)) is not None:
                     starters[school] = value
-        return overall, starters
+            elif len(roster) == 8:
+                players = [abilities.player(player, year, seed) for player in roster]
+            else:
+                continue
+            if (value := second_year_top8(players)) is not None:
+                top8[school] = value
+        return overall, starters, top8
     return strengths
 
 
@@ -1628,6 +1668,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
 
     repo = DataRepository(ROOT / "data")
     members = repo.hardball_school_prefectures()
+    group_of = school_group(repo, public_ownership_types())
     historical_rates = actual_prefecture_rates()
     tally = BalanceTally(competition_kinds(repo), summer_history(),
                          _load_json(ROOT / "config" / "stats" / "player_rankings_v1.json"),
@@ -1642,6 +1683,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     writers = _ExportWriters(seed, repo, exports or {})
     recruitment = {}
     reputation_reports = {}
+    second_year_reports = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
@@ -1717,8 +1759,9 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                 if getattr(state, "reputation", None) is not None:
                     if strengths is None:
                         strengths = team_strengths(state)
-                    overall, starters = strengths(today.year, seed)
+                    overall, starters, top8 = strengths(today.year, seed)
                     power.add_strength(today.year, state.reputation.values, overall)
+                    second_year_reports[today.year] = second_year_top8_by_rank(top8, power.ranks, group_of)
                     prefectures = prefecture_reputation(power.ranks, members,
                                                         state.reputation.prefecture_rates(), starters)
                     prefectures["prefecture_floor_count"] = state.reputation.prefecture_floor_count(
@@ -1754,6 +1797,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         report.setdefault(year, {})["recruitment"] = totals
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
+        report[year]["second_year_top8"] = second_year_reports[year]
     report[POWER_KEY] = power_summary
     for year, scopes in situations.summary().items():
         if year in report:
@@ -2087,6 +2131,18 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
         if prefectures := row.get("prefecture_reputation"):
             lines.append("  都道府県別の評判と主力の強さ（7月1日）")
             lines += format_prefecture_reputation(prefectures, show_prefectures=year == years[0])
+        if top8 := row.get("second_year_top8"):
+            median = top8["private_a_median"]
+            threshold = f"{median:.2f}点" if median is not None else "集計なし"
+            lines.append(f"  2年生上位8人の野手能力（7月1日、私立Aの中央値 {threshold}）")
+            for group, ranks in top8["by_group"].items():
+                cells = []
+                for rank in REPUTATION_RANKS:
+                    cell = ranks[rank]
+                    count = cell["at_least_private_a"]
+                    reached = f"{count:g}" if count is not None else "—"
+                    cells.append(f"{rank} {reached}／{cell['eligible_schools']:g}校")
+                lines.append(f"    {group}（中央値以上／対象） " + "　".join(cells))
         bench = row.get("koshien_bench")
         if bench:
             total = sum(bench.values())
