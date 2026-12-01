@@ -475,6 +475,10 @@ def validate_school_intake(
     for key in ("school_weight", "player_stddev"):
         if _require_number(talent.get(key), f"school_intake.talent_model.{key}") < 0:
             raise ValueError(f"school intake: talent_model.{key} must be >= 0")
+    if "fielder_stddev" in talent and _require_number(
+        talent["fielder_stddev"], "school_intake.talent_model.fielder_stddev",
+    ) < 0:
+        raise ValueError("school intake: talent_model.fielder_stddev must be >= 0")
     prospects = talent.get("prospects")
     if not isinstance(prospects, dict):
         raise ValueError("school intake: talent_model.prospects required")
@@ -490,12 +494,27 @@ def validate_school_intake(
         shares = 0.0
         for name, rule in types[group].items():
             shares += _require_number(rule.get("share"), f"school_intake.{group}.{name}.share")
-            for part in ("load", "tilt"):
-                values = rule.get(part)
+            for part in ("load", "tilt", "noise_scale"):
+                values = rule.get(part, {}) if part == "noise_scale" else rule.get(part)
                 if not isinstance(values, dict) or not set(values) <= known:
                     raise ValueError(f"school intake: {group}.{name}.{part} unknown ability")
+                if part == "noise_scale":
+                    for ability, value in values.items():
+                        key = f"school_intake.{group}.{name}.noise_scale.{ability}"
+                        if _require_number(value, key) < 0:
+                            raise ValueError(f"{key} must be >= 0")
         if abs(shares - 1.0) > 1e-9:
             raise ValueError(f"school intake: {group} type shares must sum to 1.0")
+
+    caps = payload.get("upper_soft_cap") or {}
+    if "fielder" in caps:
+        rule = caps["fielder"]
+        if not isinstance(rule, dict):
+            raise ValueError("school intake: upper_soft_cap.fielder needs knee and cap")
+        knee = _require_number(rule.get("knee"), "school_intake.upper_soft_cap.fielder.knee")
+        cap = _require_number(rule.get("cap"), "school_intake.upper_soft_cap.fielder.cap")
+        if not 1 <= knee < cap <= 100:
+            raise ValueError("school intake: upper_soft_cap.fielder needs 1 <= knee < cap <= 100")
 
     rules = payload.get("rules")
     if not isinstance(rules, dict):

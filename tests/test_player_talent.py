@@ -168,6 +168,24 @@ class PlayerTalentTests(unittest.TestCase):
         self.assertTrue(112 < statistics.mean(velocity) < 125)
         self.assertLess(sum(v >= 145 for v in velocity), 2)
 
+    def test_pitcher_stamina_noise_leaves_other_abilities_and_draw_order_intact(self):
+        generator = self.generator
+        profile = self._profile("FAKE-NOISE", 0.5)
+        players = (_player(profile.school_id, n, "P") for n in range(1, 30))
+        player = next(
+            player for player in players
+            if generator.generate(player, 2027, SEED, profile=profile,
+                                  is_prospect=False).pitcher_type == "control"
+        )
+        rule = generator.params["player_types"]["pitcher"]["control"]
+        with patch.dict(rule, {"noise_scale": {"stamina": 0}}):
+            flat = generator.generate(player, 2027, SEED, profile=profile, is_prospect=False)
+        with patch.dict(rule, {"noise_scale": {"stamina": 4}}):
+            wide = generator.generate(player, 2027, SEED, profile=profile, is_prospect=False)
+        self.assertNotEqual(flat.stamina, wide.stamina)
+        self.assertEqual((flat.control, flat.stuff, flat.strikeout, flat.platoon_trait),
+                         (wide.control, wide.stuff, wide.strikeout, wide.platoon_trait))
+
     def test_each_main_ability_has_its_own_specialist_type(self):
         """主な能力ごとに、それが最も高くなる型がある（Sが一部の能力に偏らない）。"""
         batters = [
@@ -183,7 +201,7 @@ class PlayerTalentTests(unittest.TestCase):
             "power": ("batter_type", "slugger"), "speed": ("batter_type", "speed"),
             "fielding": ("batter_type", "defense"), "arm_strength": ("batter_type", "defense"),
             "stuff": ("pitcher_type", "power"), "strikeout": ("pitcher_type", "power"),
-            "control": ("pitcher_type", "control"), "stamina": ("pitcher_type", "control"),
+            "control": ("pitcher_type", "control"), "stamina": ("pitcher_type", "standard"),
         }
         for ability, (field, best) in expected.items():
             pool = pitchers if field == "pitcher_type" else batters

@@ -33,6 +33,10 @@ class SoftCapTests(unittest.TestCase):
             float(caps["velocity_kmh"]["cap"]),
         )
         self.assertEqual(60.0, generator._soft_cap(60.0, "scalar"))
+        if "fielder" in caps:
+            self.assertLess(generator._soft_cap(105, "fielder"), generator._soft_cap(105, "scalar"))
+            self.assertEqual(generator._soft_cap(60, "fielder"), 60)
+
 
 
 if __name__ == "__main__":

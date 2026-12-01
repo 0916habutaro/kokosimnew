@@ -40,6 +40,33 @@ def match(year, cid, a, b, score_a, score_b, inning, *, complete=True, sb=0, dp=
     }
 
 
+class PlayerShapeTests(unittest.TestCase):
+    def test_standouts_require_the_other_abilities_to_average_at_most_zero(self):
+        from phase2_engine.balance_report import third_year_shapes
+
+        batters = {"FAKE-A": [(45, 95, 45, 45, 45, 45), (70, 95, 70, 70, 70, 70)],
+                   "FAKE-B": [(50, 45, 50, 50, 50, 50)] * 8}
+        stats = third_year_shapes(batters, {}, {})
+        self.assertEqual(10, stats["third_year_fielders"])
+        self.assertEqual(0.1, stats["standout"]["power_share"])
+
+    def test_school_means_are_removed_before_computing_correlations(self):
+        from phase2_engine.balance_report import within_school_correlations
+
+        groups = [[(1, 4, 3), (3, 2, 3)], [(81, 94, 83), (83, 92, 83)], [(101, 104, 100)]]
+        self.assertEqual({"x:y": -1.0, "x:z": None, "y:z": None},
+                         within_school_correlations(groups, ("x", "y", "z")))
+
+    def test_rank_means_use_the_main_fielders_and_ace_separately(self):
+        from phase2_engine.balance_report import starter_means_by_rank
+
+        scores = {"FAKE-A": (70, 84), "FAKE-B": (74, 80), "FAKE-C": (52, 44)}
+        ranks = {"FAKE-A": "A", "FAKE-B": "A", "FAKE-C": "E", "FAKE-D": "S"}
+        self.assertEqual({"A": {"schools": 2, "fielder_mean": 72, "ace_mean": 82},
+                          "E": {"schools": 1, "fielder_mean": 52, "ace_mean": 44}},
+                         starter_means_by_rank(scores, ranks))
+
+
 class SecondYearTop8Tests(unittest.TestCase):
     def test_averages_the_best_eight_second_year_players_across_four_abilities(self):
         players = [SimpleNamespace(academic_year=2, contact=80, power=70, speed=60, fielding=50)] * 7

@@ -317,7 +317,7 @@ class PrefectureCorrelationTests(unittest.TestCase):
                    for i, score in enumerate([20] + [60] * 8)]
         ace = SimpleNamespace(primary_position="P", player_id="p", **dict.fromkeys(MAIN_PITCHER, 70))
         other = SimpleNamespace(primary_position="P", player_id="q", **dict.fromkeys(MAIN_PITCHER, 80))
-        self.assertEqual(64, starter_strength([*batters, other, ace], "p"))
+        self.assertEqual((60, 70), starter_strength([*batters, other, ace], "p"))
         self.assertIsNone(starter_strength([*batters[:7], ace], "p"))
 
     def test_rank_correlation_with_history_by_five_years(self):
