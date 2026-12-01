@@ -1783,6 +1783,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                                   autosave_after_action=False)
         session = service.new_game("balance", rng_seed=seed, save_initial=False)
         state = session.state
+        # 新規開始前に処理した3月の試合は、野手登板の前後比較から外す。
+        situations.pitcher_usage = PitcherUsage()
         position_coverage = starting_position_coverage(state.rosters)
         positions = starting_positions(state.rosters)
         last_snapshot = None
