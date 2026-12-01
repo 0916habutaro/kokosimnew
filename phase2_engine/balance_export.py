@@ -71,7 +71,8 @@ LABELS = {
     "called_share": "コールド", "shutout_share": "完封", "extra_share": "延長", "margin": "点差",
     "blowout": "大差", "teams": "出場校", "first_time": "初出場", "first_time_share": "初出場の割合",
     "repeat": "2年続けて出た学校", "prior10": "直前10年の出場回数",
-    "koshien_per_game": "夏の甲子園の1試合", "home_runs": "本塁打", "stolen_bases": "盗塁",
+    "koshien_per_game": "夏の甲子園の1試合", "home_runs": "本塁打", "home_runs_total": "本塁打の総数",
+    "complete_games": "完投の数", "stolen_bases": "盗塁",
     "sacrifice_bunts": "犠打", "errors": "失策", "strikeouts": "三振", "walks_hbp": "四死球",
     "batting_average": "打率", "on_base": "出塁率",
     "koshien_starters": "甲子園の先発", "starters": "先発", "starts": "先発の数",
@@ -250,9 +251,11 @@ def unit(path) -> str:
         return "割合"
     if leaf in ("pitches_mean", "mean_pitches", "per_plate_appearance", "per_team_game", "per_nine_innings"):
         return "球"
+    if leaf == "home_runs_total":
+        return "本"
     if parent in ("per_game", "koshien_per_game") and leaf != "games":
         return "1試合あたり"
-    if leaf in ("games", "starts", "team_games", "with_fielder_pitching") or parent in ("strength_prediction", "strength_prediction_comparison"):
+    if leaf in ("games", "starts", "complete_games", "team_games", "with_fielder_pitching") or parent in ("strength_prediction", "strength_prediction_comparison"):
         return "試合"
     if leaf in ("schools", "teams", "first_time", "repeat", "missing_schools", "aces", "left_aces",
                 "dominant_prefectures", "crowded_prefectures"):

@@ -105,9 +105,10 @@ class BalanceTallyTests(unittest.TestCase):
                           "shutout_share": 0.5, "extra_share": 0.0,
                           "margin": {"0-2": 0.5, "3-5": 0.0, "6-9": 0.0, "10+": 0.5},
                           "blowout": {"20+": 0.0, "30+": 0.0, "max": 10}}, row["local"])
-        self.assertEqual({"starts": 4, "pitches_mean": 100.0, "complete_game_share": 0.75},
+        self.assertEqual({"starts": 4, "complete_games": 3, "pitches_mean": 100.0, "complete_game_share": 0.75},
                          row["starters"])
-        self.assertEqual({"games": 2, "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
+        self.assertEqual({"games": 2, "home_runs_total": 2, "home_runs": 1.0,
+                          "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
                           "passed_balls": 0.5, "errors": 1.5, "errors_local": 1.5}, row["per_game"])
         # 球数：420球・105打者・87アウト（2試合。2試合目は救援が1人）
         self.assertEqual({"per_plate_appearance": 4.0, "per_team_game": 105.0, "per_nine_innings": 130.3},

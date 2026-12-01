@@ -8,7 +8,7 @@
 
 - §11：地方大会の1チーム1試合の得点・コールドの割合・完封の割合・大差（20点・30点以上）の割合、
   夏の甲子園の初出場の学校の数（割合）・2年続けて出る学校の数
-- 先発の平均球数・完投の割合、盗塁・併殺の1試合あたりの数（両チームの合計）
+- 先発の平均球数・完投の割合、全試合の本塁打・盗塁・併殺の1試合あたりの数（両チームの合計）
 - 個人成績の上位（打率・本塁打・防御率。規定は ``config/stats/player_rankings_v1.json``。
   少ない試合の選手で埋まらないよう、チームの試合数が ``--min-team-games`` 以上の選手だけ）
 - 3年の投手の球速の分布、能力ごとのSの人数（7月1日の名簿。7月1日がなければ最後の日）。
@@ -888,14 +888,18 @@ class BalanceTally:
                 row["platoon_within"] = platoon
             starts = self.starts.get(year)
             if starts and starts[0]:
-                row["starters"] = {"starts": starts[0],
+                row["starters"] = {"starts": starts[0], "complete_games": starts[2],
                                    "pitches_mean": round(starts[1] / starts[0], 1),
                                    "complete_game_share": round(starts[2] / starts[0], 3)}
             run = self.running.get(year)
             if run and run["games"]:
                 games = run["games"]
-                row["per_game"] = {"games": games, **{key: round(run[key] / games, 3) for key in (
-                    "stolen_bases", "double_plays", "wild_pitches", "passed_balls", "errors")}}
+                home_runs = sum(batter["home_runs"] for batter in self.batters[year].values())
+                row["per_game"] = {
+                    "games": games, "home_runs_total": home_runs, "home_runs": round(home_runs / games, 4),
+                    **{key: round(run[key] / games, 3) for key in
+                       ("stolen_bases", "double_plays", "wild_pitches", "passed_balls", "errors")},
+                }
                 for kind, label in ((LOCAL, "errors_local"), (KOSHIEN, "errors_koshien")):
                     if run[f"games_{kind}"]:
                         row["per_game"][label] = round(run[f"errors_{kind}"] / run[f"games_{kind}"], 3)
@@ -2164,7 +2168,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             lines.append(f"  先発 {st['starts']}: 平均 {st['pitches_mean']}球 / 完投 {st['complete_game_share']:.1%}")
         pg = row.get("per_game")
         if pg:
-            lines.append(f"  1試合あたり（{pg['games']}試合）: 盗塁 {pg['stolen_bases']} / 併殺 {pg['double_plays']}"
+            lines.append(f"  1試合あたり（{pg['games']}試合）: 本塁打 {pg.get('home_runs', '−')}"
+                         f" / 盗塁 {pg['stolen_bases']} / 併殺 {pg['double_plays']}"
                          f" / 暴投 {pg.get('wild_pitches')} / 捕逸 {pg.get('passed_balls')}"
                          f" / 重盗 {pg.get('double_steal', '−')} / 本盗 {pg.get('home_steal', '−')}")
         if pg and pg.get("errors") is not None:
