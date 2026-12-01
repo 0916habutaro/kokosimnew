@@ -207,6 +207,15 @@ class BalanceTallyTests(unittest.TestCase):
         self.assertEqual({"team_games": 2, "with_fielder_pitching": 1, "share": 0.5},
                          report["fielder_pitching"]["small_bench"])
 
+    def test_average_weights_left_handed_aces_by_number_of_schools(self):
+        def report(aces, left_aces):
+            return {2026: {"koshien_ace_hands": {
+                "aces": aces, "left_aces": left_aces, "throws_left_share": left_aces / aces,
+            }}}
+
+        row = average([report(5, 3), report(15, 1)])[2026]["koshien_ace_hands"]
+        self.assertEqual({"aces": 10, "left_aces": 2, "throws_left_share": 0.2}, row)
+
     def test_average_preserves_rare_fielder_pitching_rates(self):
         def report(games, with_fielder):
             return {2026: {"fielder_pitching": {"all": {
