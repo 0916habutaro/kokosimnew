@@ -284,6 +284,10 @@ def period_metrics(appearances: dict[str, dict[int, set]], century: set, years: 
                           for school in appearances.get(SUMMER_KIND, {}).get(y, ()))
         cell["dominant_4of5"] = len({prefecture_of(school) for school, times in summers.items()
                                      if times >= 4 and prefecture_of(school) not in TWO_SLOT_PREFECTURES})
+        if len(chosen.get(SUMMER_KIND, ())) == PERIOD_YEARS:
+            cell["dominant_4of5_all_prefectures"] = len({
+                prefecture_of(school) for school, times in summers.items() if times >= 4
+            })
         if rows:
             out[f"{first}〜{first + PERIOD_YEARS - 1}"] = cell
     return out
@@ -1121,8 +1125,10 @@ def format_turnover(game: dict, actual: dict) -> list[str]:
                 details = f"、公立のうち {within_public:.1%}" if within_public is not None else ""
                 parts.append(f"{kind} 公立 {row['public_share']:.1%}・新顔の公立 {row['newcomer_share']:.1%}"
                              f"（出場 {row['all_entrants']:.0f}校{details}）")
+            nationwide = cell.get("dominant_4of5_all_prefectures")
             lines.append(f"  5年ごと {label} {span}：" + "　".join(parts)
-                         + f"　1校が4回以上の県 {cell.get('dominant_4of5', 0):.4g}")
+                         + f"　1校が4回以上の県 {cell.get('dominant_4of5', 0):.4g}"
+                         + (f"（全国 {nationwide:.4g}）" if nationwide is not None else ""))
     strength = game.get("strength") or {}
     if strength:
         lines.append(f"  評判の県内順位と強さ（overall）の県内順位（7月1日、ゲームのみ）：順位相関 {strength['rank_correlation']:.3f}")

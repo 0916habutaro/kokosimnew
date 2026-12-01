@@ -91,21 +91,38 @@ class CoachTactics:
     return_misread: float = 0.0
 
 
-def _draw_coach(team, year, rng, coach_id, names, config, *, initial):
+def _initial_reputation(share, tenure, successor, initial, anchors):
+    if tenure == 1:
+        return successor
+    upper = bisect_right(anchors, share, key=lambda point: point[0])
+    low_share, target = anchors[upper - 1]
+    if upper < len(anchors):
+        high_share, high_target = anchors[upper]
+        target += (high_target - target) * (share - low_share) / (high_share - low_share)
+    weight = min(1, (tenure - 1) / (initial["full_weight_year"] - 1))
+    return {**initial, "mean": successor["mean"] + weight * (target - successor["mean"])}
+
+
+def _draw_coach(team, year, rng, coach_id, names, config, *, initial, share=0.0, anchors=()):
     def triangular(spec):
         return round(rng.triangular(spec["min"], spec["max"], spec["mode"]))
 
-    def ability(field):
-        s = config[field]
+    def normal(s):
         return round(max(s["min"], min(s["max"], rng.gauss(s["mean"], s["stddev"]))))
+
+    def ability(field):
+        return normal(config[field])
 
     age = triangular(config["age"])
     tenure = (min(triangular(config["tenure"]), age - config["minimum_appointment_age"] + 1)
               if initial else 1)
     name = (names.surnames[team.prefecture_code].choose(rng)
             + names.config["display_separator"] + names.given_names.choose(rng))
+    reputation = config["successor_reputation"]
+    if initial:
+        reputation = _initial_reputation(share, tenure, reputation, config["initial_reputation"], anchors)
     coach = Coach(coach_id, name, year - age, team.school_id, year - tenure + 1,
-                  ability("reputation"), ability("development"),
+                  normal(reputation), ability("development"),
                   ability("pitching_change"), ability("player_selection"))
     # 作戦の傾向は既存の抽選のあとに引く（ほかの能力・氏名は変わらない）
     coach = replace(coach, small_ball=ability("small_ball"), mobility=ability("mobility"))
@@ -512,11 +529,14 @@ class CoachBook:
         return True
 
     @classmethod
-    def generate(cls, root: str | Path, teams, seed: int, first_year: int = 2026):
+    def generate(cls, root: str | Path, teams, seed: int, first_year: int = 2026, *, reputation=None):
         root = Path(root).resolve()
+        if reputation is None:
+            from .annual_reputation import AnnualReputation
+            reputation = AnnualReputation(root, seed, first_year)
         config = load_config(root / "config/coaches/coach_generation_v1.json",
                              expected_config_id="coach_generation_v1").payload
-        for field in ("age", "tenure", "reputation", "development",
+        for field in ("age", "tenure", "successor_reputation", "development",
                       "pitching_change", "player_selection", "small_ball", "mobility",
                       "substitutions", "lineup_style", "form_reliance", "pitcher_shuffle",
                       "player_eye"):
@@ -531,6 +551,16 @@ class CoachBook:
             raise ValueError("coach minimum appointment age exceeds minimum age")
         if config["tenure"]["min"] != 1:
             raise ValueError("coach minimum tenure must be one year")
+        initial = config["initial_reputation"]
+        targets = initial["rank_targets"]
+        if (set(targets) != {rank for rank, _ in reputation.rank_labels}
+                or not 1 <= initial["min"] <= initial["max"] <= 100
+                or not 0 < initial["stddev"] < math.inf
+                or not 1 < initial["full_weight_year"] <= config["tenure"]["max"]
+                or any(not initial["min"] <= value <= initial["max"] for value in targets.values())):
+            raise ValueError("invalid initial coach reputation configuration")
+        anchors = sorted((float(share), targets[rank]) for rank, share in reputation.rank_labels)
+        shares = reputation.percentile_shares()
         names = name_generator(str(root))
         coaches = []
         # 人物IDは学校IDを含まない専用乱数。氏名・能力の抽選とも分離する。
@@ -538,5 +568,6 @@ class CoachBook:
         for team in sorted(teams, key=lambda t: t.school_id):
             rng = rng_for(seed, f"coaches:initial:{team.school_id}")
             coaches.append(_draw_coach(team, first_year, rng, f"COACH-{ids.getrandbits(128):032x}",
-                                       names, config, initial=True))
+                                       names, config, initial=True, share=shares.get(team.school_id, 0.0),
+                                       anchors=anchors))
         return cls(coaches, seed=seed, first_year=first_year, root=root)

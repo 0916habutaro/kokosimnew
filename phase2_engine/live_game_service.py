@@ -771,11 +771,11 @@ class LiveGameService:
         from game_core.annual_reputation import AnnualReputation
         from game_core.coaches import CoachBook
 
-        reputation = AnnualReputation(self.data_dir.resolve().parent, int(rng_seed))
+        reputation = AnnualReputation(self.data_dir.resolve().parent, int(rng_seed), first_year=plan.year)
         coaches = CoachBook.generate(
             self.data_dir.resolve().parent,
             (self.repo.team(sid) for sid in self.repo.schools),
-            int(rng_seed), first_year=plan.year,
+            int(rng_seed), first_year=plan.year, reputation=reputation,
         )
         rosters = self._new_rosters(int(rng_seed)) if season is not None else None
         if rosters is not None:

@@ -141,11 +141,16 @@ class AnnualReputation:
             raise ValueError(f'reputation for intake {year} is not fixed yet')
         return self.intake_by_year[year].get(school_id)
 
+    def percentile_shares(self) -> dict[str, float]:
+        """学校IDごとの全国順位（下からの割合）。画面のランクと同じ順序。"""
+        return _shares(self.values)
+
+    def rank_for_share(self, share: float) -> str:
+        return next(label for label, minimum in self.rank_labels if share >= float(minimum))
+
     def rank(self, school_id: str) -> str:
         share = _shares(self.values).get(school_id)
-        if share is None:
-            return ''
-        return next(label for label, minimum in self.rank_labels if share >= float(minimum))
+        return self.rank_for_share(share) if share is not None else ''
 
     def edit(self, school_id, value, mode, day, *, minimum, maximum):
         from .school_edits import number

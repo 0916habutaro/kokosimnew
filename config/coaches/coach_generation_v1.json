@@ -1,12 +1,17 @@
 {
   "config_id": "coach_generation_v1",
-  "revision": 5,
+  "revision": 6,
   "status": "active",
   "description": "架空監督の初期分布。史実の推定値ではなくゲーム用。能力・傾向は1〜100で50が中立。",
   "age": {"min": 25, "max": 70, "mode": 47},
   "tenure": {"min": 1, "max": 30, "mode": 4},
   "minimum_appointment_age": 23,
-  "reputation": {"min": 1, "max": 100, "mean": 50, "stddev": 15},
+  "description_ja": "新任は評判40を中心に上限60とし、高い評判は就任後の実績で得る。開始時は学校ランクの下限順位を基準点とする。在任10年目・Sの目安80ではS校の平均が64.5の種があったため、7年目・84を採用した。人事のみ10年（種20261130・20261026・20261022・7）で新任平均39.9〜40.3、60超は0人。開始時はS平均70.8〜81.3、E平均46.5〜46.8、全体平均51.2〜51.4、在任1〜3年の70以上は0%。",
+  "successor_reputation": {"min": 1, "max": 60, "mean": 40, "stddev": 8},
+  "initial_reputation": {
+    "min": 1, "max": 100, "stddev": 8, "full_weight_year": 7,
+    "rank_targets": {"S": 84, "A": 72, "B": 64, "C": 57, "D": 50, "E": 45}
+  },
   "development": {"min": 1, "max": 100, "mean": 50, "stddev": 15},
   "pitching_change": {"min": 1, "max": 100, "mean": 50, "stddev": 18},
   "player_selection": {"min": 1, "max": 100, "mean": 50, "stddev": 18},
