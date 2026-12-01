@@ -15,7 +15,9 @@
 - 7月1日の県ごとの評判S〜Bの校数と割合、その割合と県の強さの順位相関、ランク別の主力の強さ。
   学年ごとに、主な能力（野手はミート・長打・選球・走力・守備・肩、投手は制球・スタミナ・球威・奪三振）の
   A以上（80以上）を1つ以上・2つ以上持つ人数、3年のSの人数、投手の球速 145・150km/h以上の人数と最速
-- 夏の甲子園のベンチ入りの学年ごとの人数（8月31日。大会ごとに固定したベンチ入りから）
+- 夏の甲子園のベンチ入りの学年・投打（8月31日。大会ごとに固定したベンチ入りから）と、
+  各校の初戦のエースの左投げの割合
+- 新規開始の部員の本職の割合・本職のいない学校数と、野手が登板したチーム試合の割合
 - 作戦（犠打・スクイズ・エンドラン）の1試合あたりの数と犠打の成功率。試合の要点の作戦の記録
   （``game_core/highlights.py`` の ``T``）と打者の犠打から数え、監督の小技・機動力の傾向
   （低い〜40・中・61〜高い）ごとの1チーム1試合あたりの数も出す
@@ -96,6 +98,8 @@ import statistics
 import sys
 import tempfile
 import time
+
+from game_core.players import POSITIONS
 
 from . import balance_export
 from .balance_power import (REPUTATION_RANKS, PowerTally, actual_metrics, actual_prefecture_rates, format_power,
@@ -208,6 +212,7 @@ class BalanceTally:
         self.team_games = defaultdict(Counter)   # 年度 → 学校 → 試合数
         self.rosters = {}                        # 年度 → 名簿の集計
         self.koshien_bench = {}                  # 年度 → 夏の甲子園のベンチ入りの学年ごとの人数
+        self.koshien_bench_hands = {}            # 年度 → 夏の甲子園のベンチ入りの投打
         self.sizes = {}                          # 年度 → 部員の人数の集計（4月1日）
         self.top_reputation = {}                 # 年度 → 評判の上位50校（4月1日）
         self.unions = {}                         # 年度 → 大会の種類 → 連合チームの集計
@@ -557,20 +562,36 @@ class BalanceTally:
         }
 
     def add_koshien_bench(self, year: int, season, rosters) -> None:
-        """夏の甲子園のベンチ入り（大会ごとに固定した選手ID。全員が入る学校は名簿の全員）の学年。"""
+        """夏の甲子園のベンチ入り（大会ごとに固定した選手ID。全員が入る学校は名簿の全員）の学年と投打。"""
+        from .screen.player_records import union_partners
+
         grades = Counter()
+        hands = Counter()
+        partners = union_partners(season)
         for slot, ids in (getattr(season, "bench_members", None) or {}).items():
             cid, school_id = slot.split(":", 1)
             if self.kind_of(cid) != KOSHIEN:
                 continue
-            try:
-                players = rosters.roster(year, school_id).players
-            except (KeyError, ValueError):
-                continue
             keep = set(ids)
-            grades.update(p.academic_year for p in players if not keep or p.player_id in keep)
+            for school in (school_id, *partners(cid, school_id)):
+                try:
+                    players = rosters.roster(year, school).players
+                except (KeyError, ValueError):
+                    continue
+                for player in players:
+                    if not keep or player.player_id in keep:
+                        grades[player.academic_year] += 1
+                        hands[player.throws + player.bats] += 1
         if grades:
             self.koshien_bench[year] = {str(g): grades[g] for g in (1, 2, 3)}
+            total = hands.total()
+            self.koshien_bench_hands[year] = {
+                "players": total,
+                **{f"{pair}_share": hands[pair] / total
+                   for pair in ("RR", "RL", "RS", "LR", "LL", "LS")},
+                "bats_left_share": (hands["RL"] + hands["LL"]) / total,
+                "switch_share": (hands["RS"] + hands["LS"]) / total,
+            }
 
     def add_unions(self, year: int, season, kind_of) -> None:
         """その年度の連合チーム（大会の種類ごとに合計）。"""
@@ -907,6 +928,7 @@ class BalanceTally:
                 row["rosters"] = self.rosters[year]
             if year in self.koshien_bench:
                 row["koshien_bench"] = self.koshien_bench[year]
+                row["koshien_bench_hands"] = self.koshien_bench_hands[year]
             if year in self.sizes:
                 row["sizes"] = self.sizes[year]
             if year in self.top_reputation and self._top_turnover(year):
@@ -1207,6 +1229,52 @@ def composure_band(value) -> str:
     return next(label for low, label in reversed(COMPOSURE_BANDS) if value >= low)
 
 
+class PitcherUsage:
+    """初戦の投手陣でのエースと、実際に野手が投げたチーム試合数。"""
+
+    def __init__(self):
+        self.aces = {}
+        self.team_games = defaultdict(Counter)
+        self.fielder_games = defaultdict(Counter)
+
+    def add_match(self, match_input, result, kind):
+        year = match_input.reference_year
+        pitched = {(p.school_id, p.player_id) for p in result.pitcher_stats if p.batters_faced}
+        for team in (match_input.team1, match_input.team2):
+            players = team.player_abilities
+            registered = team.registered_player_ids
+            size = len(registered) if registered is not None else len(players)
+            fielder_pitched = any(p.primary_position != "P" and (team.school_id, p.player_id) in pitched
+                                  for p in players)
+            for scope in ("all", "small_bench") if size <= 17 else ("all",):
+                self.team_games[year][scope] += 1
+                self.fielder_games[year][scope] += fielder_pitched
+            key = (year, match_input.competition_id, team.school_id)
+            if kind == KOSHIEN and key not in self.aces:
+                ace_id = team.team_strength.pitching_staff.ace_player_id
+                self.aces[key] = next((p.throws for p in players
+                                       if p.player_id == ace_id and p.primary_position == "P"), None)
+
+    def summary(self):
+        aces = defaultdict(Counter)
+        for (year, _, _school), side in self.aces.items():
+            if side is not None:
+                aces[year][side] += 1
+        return {
+            year: {
+                "fielder_pitching": {
+                    scope: {"team_games": n, "with_fielder_pitching": self.fielder_games[year][scope],
+                            "share": self.fielder_games[year][scope] / n}
+                    for scope, n in games.items()
+                },
+                **({"koshien_ace_hands": {"aces": aces[year].total(), "left_aces": aces[year]["L"],
+                                         "throws_left_share": aces[year]["L"] / aces[year].total()}}
+                   if aces[year] else {}),
+            }
+            for year, games in self.team_games.items()
+        }
+
+
 class SituationCounter:
     """作戦の判断を場面ごとに数える（このコマンドの中だけで試合の計算を包む）。
 
@@ -1215,6 +1283,7 @@ class SituationCounter:
 
     def __init__(self, kind_of, overall_weights=None, reference_abilities: Path | None = None):
         self.kind_of = kind_of
+        self.pitcher_usage = PitcherUsage()
         self.year = None
         self.kind = None
         self.counts = defaultdict(Counter)   # (年度, 全試合／夏の甲子園, 場面) → 打席・作戦
@@ -1314,6 +1383,7 @@ class SituationCounter:
             counter.year = match_input.reference_year
             counter.kind = counter.kind_of(match_input.competition_id)
             result = simulate(sim, match_input, *args, **kwargs)
+            counter.pitcher_usage.add_match(match_input, result, counter.kind)
             if counter.overall_weights is not None:
                 counter._add_strength_prediction(match_input, result.winner_id)
             hits = 0
@@ -1626,6 +1696,29 @@ def team_strengths(state):
     return strengths
 
 
+def starting_positions(book) -> dict:
+    """新規開始時の全校の本職。連合の構成校も個別に数える。"""
+    players = Counter()
+    schools_with_position = Counter()
+    for school in book.school_ids:
+        members = book.roster(book.first_year, school).players
+        positions = Counter(p.primary_position for p in members)
+        players.update(positions)
+        schools_with_position.update(positions.keys())
+    total = players.total()
+    schools = len(book.school_ids)
+    return {
+        "players": total,
+        "schools": schools,
+        "by_position": {
+            position: {"players": players[position],
+                       "share": players[position] / total if total else None,
+                       "missing_schools": schools - schools_with_position[position]}
+            for position in POSITIONS
+        },
+    }
+
+
 def starting_position_coverage(book) -> dict:
     """新規開始時、単独で先発を組める学校の守備位置ごとの本職と適性。"""
     from game_core.team_strength import STARTING_POSITIONS, TeamStrengthGenerator
@@ -1690,7 +1783,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                                   autosave_after_action=False)
         session = service.new_game("balance", rng_seed=seed, save_initial=False)
         state = session.state
+        # 新規開始前に処理した3月の試合は、野手登板の前後比較から外す。
+        situations.pitcher_usage = PitcherUsage()
         position_coverage = starting_position_coverage(state.rosters)
+        positions = starting_positions(state.rosters)
         last_snapshot = None
         strengths = None
         while True:
@@ -1792,7 +1888,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         writers.finish(state, year, state.current_date, power.ranks)
         power_summary = power.summary(getattr(state, "coaches", None))
     report = tally.summary()
-    report.setdefault(state.rosters.first_year, {})["starting_position_coverage"] = position_coverage
+    report.setdefault(state.rosters.first_year, {}).update(
+        starting_position_coverage=position_coverage, starting_positions=positions)
+    for year, metrics in situations.pitcher_usage.summary().items():
+        report.setdefault(year, {}).update(metrics)
     for year, totals in recruitment.items():
         report.setdefault(year, {})["recruitment"] = totals
     for year, prefectures in reputation_reports.items():
@@ -1838,6 +1937,10 @@ def average(reports: list[dict]) -> dict:
     years = set.intersection(*(set(r) for r in reports)) - {POWER_KEY}
     out = {year: merge([r[year] for r in reports]) for year in sorted(years)}
     for row in out.values():
+        if aces := row.get("koshien_ace_hands"):
+            aces["throws_left_share"] = aces["left_aces"] / aces["aces"]
+        for cell in row.get("fielder_pitching", {}).values():
+            cell["share"] = cell["with_fielder_pitching"] / cell["team_games"]
         for cell in row.get("strength_prediction", {}).values():
             cell["accuracy"] = cell["correct"] / cell["predicted"] if cell["predicted"] else None
         if paired := row.get("strength_prediction_comparison"):
@@ -1856,6 +1959,12 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
     for year in years:
         row = report[year]
         lines.append(f"-- {year}年度")
+        if positions := row.get("starting_positions"):
+            lines.append(f"  新規開始の本職（{positions['schools']:g}校、{positions['players']:g}人）")
+            for position, cell in positions["by_position"].items():
+                share = cell["share"]
+                if share is not None:
+                    lines.append(f"    {position} {share:.2%} / 本職不在 {cell['missing_schools']:g}校")
         if coverage := row.get("starting_position_coverage"):
             parts = []
             for position, cell in coverage.items():
@@ -2148,6 +2257,18 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             total = sum(bench.values())
             lines.append("  夏の甲子園のベンチ入り: " + " / ".join(
                 f"{g}年 {bench[g]}人（{bench[g] / total:.1%}）" for g in ("1", "2", "3")))
+        if hands := row.get("koshien_bench_hands"):
+            labels = {"RR": "右投右打", "RL": "右投左打", "RS": "右投両打", "LR": "左投右打",
+                      "LL": "左投左打", "LS": "左投両打", "bats_left": "左打ち全体", "switch": "両打ち全体"}
+            lines.append("  夏の甲子園のベンチ入りの投打 " + " / ".join(
+                f"{label} {hands[f'{key}_share']:.2%}" for key, label in labels.items()))
+        if aces := row.get("koshien_ace_hands"):
+            lines.append(f"  夏の甲子園のエースの左投げ {aces['throws_left_share']:.2%}"
+                         f"（{aces['left_aces']:g}／{aces['aces']:g}校）")
+        for scope, cell in row.get("fielder_pitching", {}).items():
+            label = "全試合" if scope == "all" else "登録17人以下"
+            lines.append(f"  野手が登板したチーム試合（{label}） {cell['share']:.2%}"
+                         f"（{cell['with_fielder_pitching']:g}／{cell['team_games']:g}）")
     if report.get(POWER_KEY):
         lines.append(format_power(report[POWER_KEY], actual))
     return "\n".join(lines)

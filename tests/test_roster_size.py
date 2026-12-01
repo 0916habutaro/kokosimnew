@@ -255,7 +255,7 @@ class MinimumAndPositionTests(unittest.TestCase):
         b = self.model.positions(7, "SCH-A", 2027, [3, 4], enforce_minimum=False)
         self.assertEqual(a[2:4], b)
         many = self.model.positions(7, "SCH-B", 2027, list(range(1, 201)), enforce_minimum=False)
-        self.assertAlmostEqual(0.27, many.count("P") / 200, delta=0.08)
+        self.assertAlmostEqual(self.model.config["positions"]["P"], many.count("P") / 200, delta=0.08)
         self.assertEqual(set(many), {"P", "C", "1B", "2B", "3B", "SS", "LF", "CF", "RF"})
 
     def test_free_numbers_fill_gaps_first(self):
