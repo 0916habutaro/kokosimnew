@@ -207,6 +207,16 @@ class BalanceTallyTests(unittest.TestCase):
         self.assertEqual({"team_games": 2, "with_fielder_pitching": 1, "share": 0.5},
                          report["fielder_pitching"]["small_bench"])
 
+    def test_average_preserves_rare_fielder_pitching_rates(self):
+        def report(games, with_fielder):
+            return {2026: {"fielder_pitching": {"all": {
+                "team_games": games, "with_fielder_pitching": with_fielder,
+                "share": with_fielder / games,
+            }}}}
+
+        row = average([report(2000, 1), report(3000, 1)])[2026]["fielder_pitching"]["all"]
+        self.assertEqual({"team_games": 2500, "with_fielder_pitching": 1, "share": 0.0004}, row)
+
     def test_summer_unions_against_five_single_years_and_last_year(self):
         from types import SimpleNamespace
 

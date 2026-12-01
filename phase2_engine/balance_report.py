@@ -1937,6 +1937,8 @@ def average(reports: list[dict]) -> dict:
     years = set.intersection(*(set(r) for r in reports)) - {POWER_KEY}
     out = {year: merge([r[year] for r in reports]) for year in sorted(years)}
     for row in out.values():
+        for cell in row.get("fielder_pitching", {}).values():
+            cell["share"] = cell["with_fielder_pitching"] / cell["team_games"]
         for cell in row.get("strength_prediction", {}).values():
             cell["accuracy"] = cell["correct"] / cell["predicted"] if cell["predicted"] else None
         if paired := row.get("strength_prediction_comparison"):
