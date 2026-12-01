@@ -39,6 +39,8 @@ CATEGORIES = (
     (("local",), "§11"), (("koshien",), "§11"),
     (("koshien_per_game",), "甲子園"), (("koshien_starters",), "甲子園"),
     (("koshien_bench",), "甲子園"), (("tactics_koshien",), "甲子園"),
+    (("koshien_bench_hands",), "選手"), (("koshien_ace_hands",), "選手"),
+    (("starting_positions",), "選手"), (("fielder_pitching",), "投手"),
     (("upsets",), "番狂わせ"),
     (("dynasty",), "強豪の続き方"), (("prefecture_strength",), "強豪の続き方"), (("prefecture_correlation",), "強豪の続き方"), (("district_top",), "強豪の続き方"), (("champions",), "強豪の続き方"),
     (("starters",), "投手"), (("pitch_counts",), "投手"), (("composure",), "投手"),
@@ -98,6 +100,16 @@ LABELS = {
     "a_one": "主な能力のA以上1つ以上", "a_two": "主な能力のA以上2つ以上",
     "kmh145": "145km/h以上", "kmh150": "150km/h以上", "fastest": "最速",
     "koshien_bench": "夏の甲子園のベンチ入り（学年）",
+    "koshien_bench_hands": "夏の甲子園のベンチ入り（投打）",
+    "RR_share": "右投右打", "RL_share": "右投左打", "RS_share": "右投両打",
+    "LR_share": "左投右打", "LL_share": "左投左打", "LS_share": "左投両打",
+    "bats_left_share": "左打ち全体", "switch_share": "両打ち全体",
+    "koshien_ace_hands": "夏の甲子園のエース", "aces": "対象校",
+    "left_aces": "左投げのエースの学校", "throws_left_share": "左投げの割合",
+    "starting_positions": "新規開始の本職", "by_position": "守備位置",
+    "missing_schools": "本職不在", "share": "割合",
+    "fielder_pitching": "野手の登板", "small_bench": "登録17人以下",
+    "with_fielder_pitching": "野手が登板したチーム試合",
     "recruitment": "新入生の配分（4月1日）", "freshmen": "新入生",
     "prospect_drawn": "有望選手の旧方式の抽選", "prospect_supply": "全国プールの候補者",
     "prospect_assigned": "有望選手の割当", "schools_with_prospects": "有望選手を獲得した学校",
@@ -235,9 +247,10 @@ def unit(path) -> str:
         return "球"
     if parent in ("per_game", "koshien_per_game") and leaf != "games":
         return "1試合あたり"
-    if leaf in ("games", "starts", "team_games") or parent in ("strength_prediction", "strength_prediction_comparison"):
+    if leaf in ("games", "starts", "team_games", "with_fielder_pitching") or parent in ("strength_prediction", "strength_prediction_comparison"):
         return "試合"
-    if leaf in ("schools", "teams", "first_time", "repeat", "dominant_prefectures", "crowded_prefectures"):
+    if leaf in ("schools", "teams", "first_time", "repeat", "missing_schools", "aces", "left_aces",
+                "dominant_prefectures", "crowded_prefectures"):
         return "校" if leaf not in ("dominant_prefectures", "crowded_prefectures") else "県"
     if leaf in ("players", "third_year_pitchers"):
         return "人"

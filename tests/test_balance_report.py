@@ -5,7 +5,8 @@ import unittest
 from types import SimpleNamespace
 
 from phase2_engine.balance_report import (
-    BalanceTally, average, format_report, second_year_top8, second_year_top8_by_rank,
+    BalanceTally, PitcherUsage, average, format_report, second_year_top8, second_year_top8_by_rank,
+    starting_positions,
 )
 
 RANKINGS = {
@@ -143,12 +144,13 @@ class BalanceTallyTests(unittest.TestCase):
                                           grades["3"]["kmh150"], grades["3"]["fastest"]))
         self.assertEqual({"control": 1, "speed": 1}, tally.summary()[2026]["rosters"]["s_third_main"])
 
-        def player(pid, grade):
-            return SimpleNamespace(player_id=pid, academic_year=grade)
+        def player(pid, grade, throws, bats):
+            return SimpleNamespace(player_id=pid, academic_year=grade, throws=throws, bats=bats)
 
         rosters = SimpleNamespace(roster=lambda year, sid: SimpleNamespace(players={
-            "FAKE-A": [player("a1", 1), player("a2", 2), player("a3", 3), player("a4", 3)],
-            "FAKE-B": [player("b1", 1), player("b2", 2)],
+            "FAKE-A": [player("a1", 1, "R", "L"), player("a2", 2, "L", "R"),
+                       player("a3", 3, "L", "L"), player("a4", 3, "R", "S")],
+            "FAKE-B": [player("b1", 1, "R", "R"), player("b2", 2, "L", "S")],
         }[sid]))
         season = SimpleNamespace(bench_members={
             "KOS1:FAKE-A": ("a1", "a3"),  # ベンチ入りの選手だけ
@@ -157,7 +159,53 @@ class BalanceTallyTests(unittest.TestCase):
         })
         tally.add_koshien_bench(2026, season, rosters)
         self.assertEqual({"1": 2, "2": 1, "3": 1}, tally.summary()[2026]["koshien_bench"])
-        self.assertIn("夏の甲子園のベンチ入り: 1年 2人（50.0%）", format_report("x", tally.summary()))
+        hands = tally.summary()[2026]["koshien_bench_hands"]
+        self.assertEqual({"players": 4, "RR_share": 0.25, "RL_share": 0.25, "RS_share": 0,
+                          "LR_share": 0, "LL_share": 0.25, "LS_share": 0.25,
+                          "bats_left_share": 0.5, "switch_share": 0.25}, hands)
+        report = format_report("x", tally.summary())
+        self.assertIn("夏の甲子園のベンチ入り: 1年 2人（50.0%）", report)
+        self.assertIn("右投左打 25.00%", report)
+
+    def test_starting_positions_include_small_schools_and_count_missing_by_school(self):
+        members = {"FAKE-A": ("P", "P", "C"), "FAKE-B": ("1B", "SS"), "FAKE-C": ()}
+        book = SimpleNamespace(first_year=2026, school_ids=tuple(members),
+                               roster=lambda year, school: SimpleNamespace(
+                                   players=[SimpleNamespace(primary_position=p) for p in members[school]]))
+        summary = starting_positions(book)
+        self.assertEqual((3, 5), (summary["schools"], summary["players"]))
+        self.assertEqual({"players": 2, "share": 0.4, "missing_schools": 2}, summary["by_position"]["P"])
+        self.assertEqual({"players": 1, "share": 0.2, "missing_schools": 2}, summary["by_position"]["1B"])
+        self.assertEqual({"players": 0, "share": 0, "missing_schools": 3}, summary["by_position"]["RF"])
+
+    def test_ace_is_counted_once_and_fielders_must_actually_pitch(self):
+        def player(pid, position, throws):
+            return SimpleNamespace(player_id=pid, primary_position=position, throws=throws)
+
+        def team(school, players, ace, bench):
+            return SimpleNamespace(school_id=school, player_abilities=players,
+                                   registered_player_ids=set(range(bench)),
+                                   team_strength=SimpleNamespace(pitching_staff=SimpleNamespace(ace_player_id=ace)))
+
+        a = team("FAKE-A", [player("a1", "P", "L"), player("a2", "P", "R"),
+                           player("a3", "1B", "L")], "a1", 16)
+        b = team("FAKE-B", [player("b1", "P", "R"), player("b2", "SS", "R")], "b1", 20)
+        game = SimpleNamespace(reference_year=2026, competition_id="KOS1", team1=a, team2=b)
+        result = SimpleNamespace(pitcher_stats=[
+            SimpleNamespace(school_id="FAKE-A", player_id="a2", batters_faced=1),
+            SimpleNamespace(school_id="FAKE-A", player_id="a3", batters_faced=1),
+            SimpleNamespace(school_id="FAKE-B", player_id="b2", batters_faced=0),
+        ])
+        usage = PitcherUsage()
+        usage.add_match(game, result, KINDS["KOS"])
+        a.team_strength.pitching_staff.ace_player_id = "a2"
+        usage.add_match(game, SimpleNamespace(pitcher_stats=[]), KINDS["KOS"])
+        report = usage.summary()[2026]
+        self.assertEqual({"aces": 2, "left_aces": 1, "throws_left_share": 0.5}, report["koshien_ace_hands"])
+        self.assertEqual({"team_games": 4, "with_fielder_pitching": 1, "share": 0.25},
+                         report["fielder_pitching"]["all"])
+        self.assertEqual({"team_games": 2, "with_fielder_pitching": 1, "share": 0.5},
+                         report["fielder_pitching"]["small_bench"])
 
     def test_summer_unions_against_five_single_years_and_last_year(self):
         from types import SimpleNamespace
@@ -475,11 +523,12 @@ class SituationCounterTests(unittest.TestCase):
         from phase2_engine.balance_report import SituationCounter
 
         def side(school, points):
-            return SimpleNamespace(school_id=school, team_strength=SimpleNamespace(batting_strength=points))
+            return SimpleNamespace(school_id=school, team_strength=SimpleNamespace(batting_strength=points),
+                                   player_abilities=(), registered_player_ids=None)
 
         fixtures = ((51, 50, "FAKE-A"), (50, 54, "FAKE-B"), (62, 50, "FAKE-B"),
                     (50, 50, "FAKE-A"), (58, 50, None))
-        outcomes = [SimpleNamespace(events=(), winner_id=winner) for _, _, winner in fixtures]
+        outcomes = [SimpleNamespace(events=(), winner_id=winner, pitcher_stats=()) for _, _, winner in fixtures]
         counter = SituationCounter(lambda _: "local", overall_weights={"batting_strength": 1.0})
         with patch.object(MatchSimulator, "simulate", side_effect=outcomes), counter.watching():
             sim = MatchSimulator()
