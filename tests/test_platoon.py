@@ -86,20 +86,15 @@ class HandednessGenerationTests(unittest.TestCase):
         for position in ("P", "1B", "LF", "CF", "RF"):
             self.assertIn("L", {draw_hands(position, rng)[0] for _ in range(300)})
 
-    def test_left_throwers_mostly_bat_left_and_overall_shares_are_kept(self):
+    def test_handedness_shares_for_a_twenty_player_bench(self):
         rng = random.Random(5)
-        left_throw = Counter()
-        while sum(left_throw.values()) < 2000:
-            throws, bats = draw_hands("LF", rng)
-            if throws == "L":
-                left_throw[bats] += 1
-        self.assertGreater(left_throw["L"] / 2000, 0.75)
-        # 1校の守備位置の並び（投手5・捕手2・一塁1・二遊三各2・外野各2）で、左打ちは約25%・両打ちは約4%
         slots = ["P"] * 5 + ["C"] * 2 + ["1B"] + ["2B", "3B", "SS", "LF", "CF", "RF"] * 2
-        bats = Counter(draw_hands(position, rng)[1] for _ in range(1500) for position in slots)
-        total = sum(bats.values())
-        self.assertTrue(0.22 < bats["L"] / total < 0.28, bats)
-        self.assertTrue(0.025 < bats["S"] / total < 0.055, bats)
+        hands = Counter(draw_hands(position, rng) for _ in range(1500) for position in slots)
+        total = hands.total()
+        self.assertTrue(0.25 <= hands["R", "L"] / total <= 0.31, hands)
+        self.assertTrue(0.36 <= (hands["R", "L"] + hands["L", "L"]) / total <= 0.45, hands)
+        self.assertLessEqual((hands["R", "S"] + hands["L", "S"]) / total, 0.01)
+        self.assertLessEqual(hands["L", "R"] / total, 0.01)
 
 
 if __name__ == "__main__":
