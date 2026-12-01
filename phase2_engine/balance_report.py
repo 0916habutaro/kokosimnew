@@ -8,13 +8,14 @@
 
 - §11：地方大会の1チーム1試合の得点・コールドの割合・完封の割合・大差（20点・30点以上）の割合、
   夏の甲子園の初出場の学校の数（割合）・2年続けて出る学校の数
-- 先発の平均球数・完投の割合、盗塁・併殺の1試合あたりの数（両チームの合計）
+- 先発の平均球数・完投の割合、全試合の本塁打・盗塁・併殺の1試合あたりの数（両チームの合計）
 - 個人成績の上位（打率・本塁打・防御率。規定は ``config/stats/player_rankings_v1.json``。
   少ない試合の選手で埋まらないよう、チームの試合数が ``--min-team-games`` 以上の選手だけ）
 - 3年の投手の球速の分布、能力ごとのSの人数（7月1日の名簿。7月1日がなければ最後の日）。
 - 7月1日の県ごとの評判S〜Bの校数と割合、その割合と県の強さの順位相関、ランク別の主力の強さ。
   学年ごとに、主な能力（野手はミート・長打・選球・走力・守備・肩、投手は制球・スタミナ・球威・奪三振）の
   A以上（80以上）を1つ以上・2つ以上持つ人数、3年のSの人数、投手の球速 145・150km/h以上の人数と最速
+- 3年の野手の能力の尖り、学校内の能力の相関、3年の投手の型ごとのSの人数、評判ランク別の野手上位8人・エースの平均
 - 夏の甲子園のベンチ入りの学年・投打（8月31日。大会ごとに固定したベンチ入りから）と、
   各校の初戦のエースの左投げの割合
 - 新規開始の部員の本職の割合・本職のいない学校数と、野手が登板したチーム試合の割合
@@ -91,6 +92,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 import csv
 from datetime import date, timedelta
+from itertools import combinations
 import json
 import math
 from pathlib import Path
@@ -121,6 +123,8 @@ FIELDING_POSITIONS = ("P", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
 HITS = ("single", "double", "triple", "home_run")
 MAIN_BATTER = ("contact", "power", "plate_discipline", "speed", "fielding", "arm_strength")
 MAIN_PITCHER = ("control", "stamina", "stuff", "strikeout")
+PITCHER_SHAPE = (*MAIN_PITCHER, "velocity_kmh")
+BALANCED_BATTER = ("contact", "power", "speed", "fielding", "arm_strength")
 
 
 def tendency_band(value) -> str | None:
@@ -884,14 +888,18 @@ class BalanceTally:
                 row["platoon_within"] = platoon
             starts = self.starts.get(year)
             if starts and starts[0]:
-                row["starters"] = {"starts": starts[0],
+                row["starters"] = {"starts": starts[0], "complete_games": starts[2],
                                    "pitches_mean": round(starts[1] / starts[0], 1),
                                    "complete_game_share": round(starts[2] / starts[0], 3)}
             run = self.running.get(year)
             if run and run["games"]:
                 games = run["games"]
-                row["per_game"] = {"games": games, **{key: round(run[key] / games, 3) for key in (
-                    "stolen_bases", "double_plays", "wild_pitches", "passed_balls", "errors")}}
+                home_runs = sum(batter["home_runs"] for batter in self.batters[year].values())
+                row["per_game"] = {
+                    "games": games, "home_runs_total": home_runs, "home_runs": round(home_runs / games, 4),
+                    **{key: round(run[key] / games, 3) for key in
+                       ("stolen_bases", "double_plays", "wild_pitches", "passed_balls", "errors")},
+                }
                 for kind, label in ((LOCAL, "errors_local"), (KOSHIEN, "errors_koshien")):
                     if run[f"games_{kind}"]:
                         row["per_game"][label] = round(run[f"errors_{kind}"] / run[f"games_{kind}"], 3)
@@ -1153,6 +1161,79 @@ def roster_rows(book, year: int):
             values = book.state(player).values
             yield (player.academic_year, player.primary_position == "P",
                    {name: values[i] for i, name in enumerate(SCALARS)})
+
+
+def third_year_shapes(batters_by_school, pitchers_by_school, pitcher_types) -> dict:
+    """3年の能力の形。尖りは全国で標準化し、相関は学校の平均との差から求める。"""
+    batters = [values for school in batters_by_school.values() for values in school]
+    columns = list(zip(*batters))
+    means = [statistics.mean(column) for column in columns]
+    scales = [statistics.pstdev(column) for column in columns]
+    standout = Counter()
+    batter_index = {name: MAIN_BATTER.index(name) for name in ("power", "speed", "fielding")}
+    balanced_indices = tuple(MAIN_BATTER.index(name) for name in BALANCED_BATTER)
+    for values in batters:
+        z = [(v - m) / sd if sd else 0.0 for v, m, sd in zip(values, means, scales)]
+        total_z = sum(z)
+        for name, index in batter_index.items():
+            standout[name] += z[index] > 1.3 and total_z - z[index] <= 0
+        standout["balanced"] += statistics.pstdev(z[i] for i in balanced_indices) < 0.4
+    return {
+        "third_year_fielders": len(batters),
+        "standout": {f"{name}_share": standout[name] / len(batters) if batters else None
+                     for name in (*batter_index, "balanced")},
+        "batter_correlations": within_school_correlations(batters_by_school.values(), MAIN_BATTER),
+        "pitcher_correlations": within_school_correlations(pitchers_by_school.values(), PITCHER_SHAPE),
+        "pitcher_types": pitcher_types,
+    }
+
+
+def within_school_correlations(schools, names) -> dict:
+    """学校内で中心化した能力をまとめて Pearson の相関を出す。"""
+    pairs = tuple(combinations(range(len(names)), 2))
+    variances = [0.0] * len(names)
+    covariance = Counter()
+    for players in schools:
+        if len(players) < 2:
+            continue
+        columns = []
+        for i, column in enumerate(zip(*players)):
+            mean = statistics.mean(column)
+            centered = [v - mean for v in column]
+            columns.append(centered)
+            variances[i] += sum(v * v for v in centered)
+        for i, j in pairs:
+            covariance[i, j] += sum(x * y for x, y in zip(columns[i], columns[j]))
+    return {f"{names[i]}:{names[j]}": covariance[i, j] / math.sqrt(variances[i] * variances[j])
+            if variances[i] and variances[j] else None for i, j in pairs}
+
+
+def roster_shapes(book, year: int) -> dict:
+    from game_core.roster_book import SCALARS
+
+    generator = book.ability_generator
+    batter_offsets = [SCALARS.index(name) for name in MAIN_BATTER]
+    pitcher_offsets = [SCALARS.index(name) for name in PITCHER_SHAPE]
+    batters, pitchers = defaultdict(list), defaultdict(list)
+    types = {kind: dict.fromkeys(("players", *MAIN_PITCHER), 0)
+             for kind in generator.params["player_types"]["pitcher"]}
+    for school in book.schools(year):
+        for player in book.roster(year, school).players:
+            if player.academic_year != 3:
+                continue
+            values = book.state(player).values
+            if player.primary_position == "P":
+                abilities = tuple(values[i] for i in pitcher_offsets)
+                pitchers[school].append(abilities)
+                # 入学時と同じ乱数列で型を引き直す。名簿に保存した成長後の値を集計する。
+                kind = generator.generate(player, year, book.career_seed, is_prospect=False).pitcher_type
+                cell = types[kind]
+                cell["players"] += 1
+                for name, value in zip(MAIN_PITCHER, abilities):
+                    cell[name] += value >= 90
+            else:
+                batters[school].append(tuple(values[i] for i in batter_offsets))
+    return third_year_shapes(batters, pitchers, types)
 
 
 RANK_ORDER = "SABCDE"
@@ -1625,15 +1706,15 @@ class _ExportWriters:
             self.close_year(state, past)
 
 
-def starter_strength(players, ace_id: str) -> float | None:
-    """主な能力の平均で野手上位8人とエースを測り、6対4で合わせる。"""
+def starter_strength(players, ace_id: str) -> tuple[float, float] | None:
+    """主な能力の平均で野手上位8人とエースを測る。"""
     batters = sorted((sum(getattr(p, name) for name in MAIN_BATTER) / len(MAIN_BATTER)
                       for p in players if p.primary_position != "P"), reverse=True)
     ace = next((p for p in players if p.player_id == ace_id and p.primary_position == "P"), None)
     if len(batters) < 8 or ace is None:
         return None
     pitching = sum(getattr(ace, name) for name in MAIN_PITCHER) / len(MAIN_PITCHER)
-    return 0.6 * sum(batters[:8]) / 8 + 0.4 * pitching
+    return sum(batters[:8]) / 8, pitching
 
 
 def second_year_top8(players):
@@ -1675,9 +1756,9 @@ def team_strengths(state):
     weights = _load_json(ROOT / "config" / "screen" / "screen_v1.json")["school_overall_weights"]
     abilities = SchoolAbilities(ROOT / "config", weights, rosters=state.rosters)
 
-    def strengths(year: int, seed: int) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    def strengths(year: int, seed: int) -> tuple[dict, dict, dict, dict]:
         book = state.rosters
-        overall, starters, top8 = {}, {}, {}
+        overall, starters, top8, components = {}, {}, {}, {}
         for school in book.school_ids:
             roster = book.roster(year, school).players
             made = abilities.team(roster, year, seed)
@@ -1685,15 +1766,31 @@ def team_strengths(state):
                 team, players = made
                 overall[school] = abilities.values(team)["overall"]
                 if (value := starter_strength(players, team.pitching_staff.ace_player_id)) is not None:
-                    starters[school] = value
+                    batting, pitching = value
+                    starters[school] = 0.6 * batting + 0.4 * pitching
+                    components[school] = value
             elif len(roster) == 8:
                 players = [abilities.player(player, year, seed) for player in roster]
             else:
                 continue
             if (value := second_year_top8(players)) is not None:
                 top8[school] = value
-        return overall, starters, top8
+        return overall, starters, top8, components
     return strengths
+
+
+def starter_means_by_rank(components, ranks) -> dict:
+    rows = defaultdict(list)
+    for school, scores in components.items():
+        if rank := ranks.get(school):
+            rows[rank].append(scores)
+    means = {}
+    for rank in REPUTATION_RANKS:
+        if rows[rank]:
+            batting, pitching = zip(*rows[rank])
+            means[rank] = {"schools": len(rows[rank]), "fielder_mean": statistics.mean(batting),
+                           "ace_mean": statistics.mean(pitching)}
+    return means
 
 
 def starting_positions(book) -> dict:
@@ -1777,6 +1874,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     recruitment = {}
     reputation_reports = {}
     second_year_reports = {}
+    shape_reports = {}
+    starter_reports = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
@@ -1852,10 +1951,12 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                             power.add_century(season_year + 1, entry.get("selection_basis"))
             if (today.month, today.day) == (7, 1):
                 tally.add_rosters(today.year, roster_rows(state.rosters, today.year))
+                shape_reports[today.year] = roster_shapes(state.rosters, today.year)
                 if getattr(state, "reputation", None) is not None:
                     if strengths is None:
                         strengths = team_strengths(state)
-                    overall, starters, top8 = strengths(today.year, seed)
+                    overall, starters, top8, components = strengths(today.year, seed)
+                    starter_reports[today.year] = starter_means_by_rank(components, power.ranks)
                     power.add_strength(today.year, state.reputation.values, overall)
                     second_year_reports[today.year] = second_year_top8_by_rank(top8, power.ranks, group_of)
                     prefectures = prefecture_reputation(power.ranks, members,
@@ -1885,6 +1986,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         year = school_year_of(state.current_date)
         if last_snapshot is None or last_snapshot < year:
             tally.add_rosters(year, roster_rows(state.rosters, year))
+            shape_reports[year] = roster_shapes(state.rosters, year)
         writers.finish(state, year, state.current_date, power.ranks)
         power_summary = power.summary(getattr(state, "coaches", None))
     report = tally.summary()
@@ -1897,6 +1999,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
         report[year]["second_year_top8"] = second_year_reports[year]
+    for year, shape in shape_reports.items():
+        report.setdefault(year, {})["player_shape"] = shape
+    for year, starters in starter_reports.items():
+        report.setdefault(year, {})["starters_by_rank"] = starters
     report[POWER_KEY] = power_summary
     for year, scopes in situations.summary().items():
         if year in report:
@@ -1953,6 +2059,21 @@ def average(reports: list[dict]) -> dict:
     return out
 
 
+def format_player_shape(shape: dict) -> list[str]:
+    labels = {"power_share": "長打のみ", "speed_share": "走力のみ", "fielding_share": "守備のみ",
+              "balanced_share": "能力がそろう"}
+    lines = ["  3年野手の能力の形 " + " / ".join(
+        f"{labels[key]} {value:.2%}" for key, value in shape["standout"].items() if value is not None)]
+    for group, label in (("batter_correlations", "野手"), ("pitcher_correlations", "投手")):
+        values = shape[group]
+        lines.append(f"  同じ学校内の相関（{label}） " + " / ".join(
+            f"{pair} {value:.3f}" for pair, value in values.items() if value is not None))
+    for kind, values in shape["pitcher_types"].items():
+        lines.append(f"  3年投手の型別S {kind}（{values['players']:g}人） " + " / ".join(
+            f"{key} {values[key]:g}" for key in MAIN_PITCHER))
+    return lines
+
+
 def format_report(seed_label: str, report: dict, actual: dict | None = None) -> str:
     lines = [f"== {seed_label}"]
     years = sorted(y for y in report if y != POWER_KEY)
@@ -1972,6 +2093,12 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                 score = f"{aptitude:.1f}点" if aptitude is not None else "―"
                 parts.append(f"{position} {cell['off_position_share']:.1%}・{score}")
             lines.append("  新規開始の先発で本職以外が守る割合と平均適性 " + " / ".join(parts))
+        if shape := row.get("player_shape"):
+            lines.extend(format_player_shape(shape))
+        if starters := row.get("starters_by_rank"):
+            lines.append("  評判別の主力野手・エースの平均 " + " / ".join(
+                f"{rank} {starters[rank]['fielder_mean']:.2f}・{starters[rank]['ace_mean']:.2f}"
+                f"（{starters[rank]['schools']:g}校）" for rank in REPUTATION_RANKS if rank in starters))
         recruitment = row.get("recruitment")
         if recruitment:
             lines.append(f"  4月1日の新入生 {recruitment['freshmen']}人 / 有望選手の全国プール "
@@ -2041,7 +2168,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             lines.append(f"  先発 {st['starts']}: 平均 {st['pitches_mean']}球 / 完投 {st['complete_game_share']:.1%}")
         pg = row.get("per_game")
         if pg:
-            lines.append(f"  1試合あたり（{pg['games']}試合）: 盗塁 {pg['stolen_bases']} / 併殺 {pg['double_plays']}"
+            lines.append(f"  1試合あたり（{pg['games']}試合）: 本塁打 {pg.get('home_runs', '−')}"
+                         f" / 盗塁 {pg['stolen_bases']} / 併殺 {pg['double_plays']}"
                          f" / 暴投 {pg.get('wild_pitches')} / 捕逸 {pg.get('passed_balls')}"
                          f" / 重盗 {pg.get('double_steal', '−')} / 本盗 {pg.get('home_steal', '−')}")
         if pg and pg.get("errors") is not None:

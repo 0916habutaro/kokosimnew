@@ -399,7 +399,7 @@ class SchoolAwarePlayerAbilityGenerator:
         caps = self.params.get("upper_soft_cap")
         if not caps:
             return value
-        rule = caps[kind]
+        rule = caps.get("fielder", caps["scalar"]) if kind == "fielder" else caps[kind]
         return soft_cap(
             value, float(rule["knee"]), float(rule["cap"]), float(rule.get("rate", 1.0)),
         )
@@ -527,9 +527,12 @@ class SchoolAwarePlayerAbilityGenerator:
     ) -> PlayerTalent:
         model = self.params["talent_model"]
         rng = rng or self.player_rng(player, base_seed)
+        personal_stddev = model["player_stddev"]
+        if player.primary_position != "P":
+            personal_stddev = model.get("fielder_stddev", personal_stddev)
         value = (
             profile.intake_quality_z * float(model["school_weight"])
-            + rng.gauss(0.0, float(model["player_stddev"]))
+            + rng.gauss(0.0, float(personal_stddev))
         )
         bonus = rng.gauss(
             float(model["prospects"]["bonus_mean"]), float(model["prospects"]["bonus_stddev"]),
@@ -566,9 +569,9 @@ class SchoolAwarePlayerAbilityGenerator:
             roster_no=player.roster_no,
         ))
 
-    def _shape(self, talent: PlayerTalent, ability_id: str) -> tuple[float, float]:
-        """(素質の効き方の倍率, 型の長所・短所の点)。"""
-        load, tilt = 1.0, 0.0
+    def _shape(self, talent: PlayerTalent, ability_id: str) -> tuple[float, float, float]:
+        """(素質の倍率, 型の点, 能力ごとの乱数の広がりの倍率)。"""
+        load, tilt, noise_scale = 1.0, 0.0, 1.0
         types = self.params["player_types"]
         for group, name in (("batter", talent.batter_type), ("pitcher", talent.pitcher_type)):
             if name is None:
@@ -576,7 +579,8 @@ class SchoolAwarePlayerAbilityGenerator:
             rule = types[group][name]
             load *= float(rule["load"].get(ability_id, 1.0))
             tilt += float(rule["tilt"].get(ability_id, 0.0))
-        return load, tilt
+            noise_scale *= float(rule.get("noise_scale", {}).get(ability_id, 1.0))
+        return load, tilt, noise_scale
 
     # ---- 能力 ----
 
@@ -611,21 +615,27 @@ class SchoolAwarePlayerAbilityGenerator:
         }
 
         deferred: dict[str, int] = {}
+        scalar_kind = "scalar" if player.primary_position == "P" else "fielder"
+        pitcher_type = self.params["player_types"]["pitcher"].get(talent.pitcher_type, {})
+        lower_caps = pitcher_type.get("lower_soft_cap", {})
 
         def value(ability_id: str, params: dict, weight: float, kind: str = "scalar",
                   low: int = 1, high: int = 100, defer: bool = False) -> int:
             noise = rng.gauss(0.0, 1.0)
             defaults = generation["scalar_defaults"]
-            load, tilt = self._shape(talent, ability_id)
+            load, tilt, noise_scale = self._shape(talent, ability_id)
             raw = (
                 float(params.get("mean", defaults["mean"]))
                 + weight * load * talent.talent + tilt
-                + float(params.get("stddev", defaults["stddev"])) * noise
+                + float(params.get("stddev", defaults["stddev"])) * noise_scale * noise
             )
-            full = _clamp_round(self._soft_cap(raw, kind), low, high)
+            if lower := lower_caps.get(ability_id):
+                raw = -soft_cap(-raw, -float(lower["knee"]), -float(lower["floor"]))
+            capped = self._soft_cap(raw, scalar_kind if kind == "scalar" else kind)
+            full = _clamp_round(capped, low, high)
             if not defer:
                 return full
-            entry = min(full, _clamp_round(self._entry_cap(self._soft_cap(raw, kind)), low, high))
+            entry = min(full, _clamp_round(self._entry_cap(capped), low, high))
             if entry < full:
                 deferred[ability_id] = full - entry
             return entry

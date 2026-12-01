@@ -40,6 +40,33 @@ def match(year, cid, a, b, score_a, score_b, inning, *, complete=True, sb=0, dp=
     }
 
 
+class PlayerShapeTests(unittest.TestCase):
+    def test_standouts_require_the_other_abilities_to_average_at_most_zero(self):
+        from phase2_engine.balance_report import third_year_shapes
+
+        batters = {"FAKE-A": [(45, 95, 45, 45, 45, 45), (70, 95, 70, 70, 70, 70)],
+                   "FAKE-B": [(50, 45, 50, 50, 50, 50)] * 8}
+        stats = third_year_shapes(batters, {}, {})
+        self.assertEqual(10, stats["third_year_fielders"])
+        self.assertEqual(0.1, stats["standout"]["power_share"])
+
+    def test_school_means_are_removed_before_computing_correlations(self):
+        from phase2_engine.balance_report import within_school_correlations
+
+        groups = [[(1, 4, 3), (3, 2, 3)], [(81, 94, 83), (83, 92, 83)], [(101, 104, 100)]]
+        self.assertEqual({"x:y": -1.0, "x:z": None, "y:z": None},
+                         within_school_correlations(groups, ("x", "y", "z")))
+
+    def test_rank_means_use_the_main_fielders_and_ace_separately(self):
+        from phase2_engine.balance_report import starter_means_by_rank
+
+        scores = {"FAKE-A": (70, 84), "FAKE-B": (74, 80), "FAKE-C": (52, 44)}
+        ranks = {"FAKE-A": "A", "FAKE-B": "A", "FAKE-C": "E", "FAKE-D": "S"}
+        self.assertEqual({"A": {"schools": 2, "fielder_mean": 72, "ace_mean": 82},
+                          "E": {"schools": 1, "fielder_mean": 52, "ace_mean": 44}},
+                         starter_means_by_rank(scores, ranks))
+
+
 class SecondYearTop8Tests(unittest.TestCase):
     def test_averages_the_best_eight_second_year_players_across_four_abilities(self):
         players = [SimpleNamespace(academic_year=2, contact=80, power=70, speed=60, fielding=50)] * 7
@@ -78,9 +105,10 @@ class BalanceTallyTests(unittest.TestCase):
                           "shutout_share": 0.5, "extra_share": 0.0,
                           "margin": {"0-2": 0.5, "3-5": 0.0, "6-9": 0.0, "10+": 0.5},
                           "blowout": {"20+": 0.0, "30+": 0.0, "max": 10}}, row["local"])
-        self.assertEqual({"starts": 4, "pitches_mean": 100.0, "complete_game_share": 0.75},
+        self.assertEqual({"starts": 4, "complete_games": 3, "pitches_mean": 100.0, "complete_game_share": 0.75},
                          row["starters"])
-        self.assertEqual({"games": 2, "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
+        self.assertEqual({"games": 2, "home_runs_total": 2, "home_runs": 1.0,
+                          "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
                           "passed_balls": 0.5, "errors": 1.5, "errors_local": 1.5}, row["per_game"])
         # 球数：420球・105打者・87アウト（2試合。2試合目は救援が1人）
         self.assertEqual({"per_plate_appearance": 4.0, "per_team_game": 105.0, "per_nine_innings": 130.3},
