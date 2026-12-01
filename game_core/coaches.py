@@ -1,7 +1,7 @@
 """架空監督の初期生成・年度人事・人物と所属履歴・入学時の評判補正。"""
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from itertools import pairwise
@@ -135,8 +135,8 @@ def _draw_coach(team, year, rng, coach_id, names, config, *, initial, share=0.0,
     return replace(coach, player_eye=ability("player_eye"))
 
 
-def _band_probability(bands, value):
-    return next((prob for minimum, prob in reversed(bands) if value >= minimum), 0.0)
+def _band_value(bands, value):
+    return next((setting for minimum, setting in reversed(bands) if value >= minimum), 0.0)
 
 
 class CoachBook:
@@ -152,7 +152,27 @@ class CoachBook:
             schools.add(coach.school_id)
         self.seed = seed
         self.first_year = self.updated_year = first_year
+        self.career_year = first_year
+        # 変化の直前の年度と値を記録し、4月の処理後も3月分の練習に当時の育成力を使う。
+        self.career_ratings: dict[str, list[tuple[int, int, int]]] = {}
         self.bind(root)
+        self.career_config = load_config(self._root / "config/coaches/coach_career_v1.json",
+                                         expected_config_id="coach_career_v1").payload
+        career = self.career_config
+        for key in ("experience_by_completed_years", "aging_by_age"):
+            bands = career[key]
+            minimums = [minimum for minimum, _ in bands]
+            if (not minimums or minimums != sorted(set(minimums))
+                    or any(type(value) is not int or value < 1 for value in minimums)
+                    or any(not math.isfinite(setting) for _, setting in bands)):
+                raise ValueError(f"invalid coach career bands: {key}")
+        if not 0 <= career["change_stddev"] < math.inf:
+            raise ValueError("invalid coach career change stddev")
+        for field in ("development", "player_eye"):
+            spec = career["successor_abilities"][field]
+            if (not 1 <= spec["min"] <= spec["mean"] <= spec["max"] <= 100
+                    or not 0 < spec["stddev"] < math.inf):
+                raise ValueError(f"invalid successor ability: {field}")
         from .coach_reputation import CoachReputation
         self.annual_reputation = CoachReputation(self._root, first_year)
         self.config = load_config(self._root / "config/coaches/coach_personnel_v1.json",
@@ -219,7 +239,7 @@ class CoachBook:
 
     def __getstate__(self):
         return {k: v for k, v in self.__dict__.items()
-                if k not in ("_root", "active_by_school", "_school_history")}
+                if k not in ("_root", "active_by_school", "_school_history", "_career_start")}
 
     def __setstate__(self, data):
         self.__dict__.update(data)
@@ -250,7 +270,9 @@ class CoachBook:
                                  if c.retired_on is None}
         # 同日の全退任・異動元を先に空席にし、その後の就任を優先する。
         changes = {}
+        self._career_start = {}
         for event in self.events:
+            self._career_start.setdefault(event.coach_id, int(event.date[:4]))
             if event.from_school_id:
                 changes.setdefault(event.from_school_id, {}).setdefault(event.date, None)
             if event.to_school_id:
@@ -265,8 +287,45 @@ class CoachBook:
         if index < 0 or rows[index][1] is None:
             return None
         start, cid = rows[index]
-        return replace(self.coaches[cid], school_id=school_id,
+        coach = self.coaches[cid]
+        year = school_year_of(on)
+        if year < self.career_year:
+            ratings = self.career_ratings.get(cid, ())
+            index = bisect_left(ratings, year, key=lambda row: row[0])
+            if index < len(ratings):
+                _, development, player_eye = ratings[index]
+                coach = replace(coach, development=development, player_eye=player_eye)
+        return replace(coach, school_id=school_id,
                        appointment_year=int(start[:4]), retired_on=None)
+
+    def career_years(self, coach: Coach, year: int) -> int:
+        """通算の何年目か。所属校の就任年は異動時に更新される。"""
+        return year - self._career_start[coach.coach_id] + 1
+
+    def update_career(self, today: date) -> bool:
+        year = today.year
+        if (today.month, today.day) != (4, 1) or year <= self.career_year:
+            return False
+        if year != self.career_year + 1 or year != self.updated_year + 1:
+            raise ValueError("coach career must update before annual personnel")
+        config = self.career_config
+        for cid in self.active_by_school.values():
+            coach = self.coaches[cid]
+            completed = self.career_years(coach, year - 1)
+            mean = (_band_value(config["experience_by_completed_years"], completed)
+                    + _band_value(config["aging_by_age"], year - coach.birth_year))
+            rng = rng_for(self.seed, f"coaches:career:{year}:{cid}")
+
+            def changed(value):
+                return min(100, max(1, value + round(rng.gauss(mean, config["change_stddev"]))))
+
+            development = changed(coach.development)
+            player_eye = changed(coach.player_eye)
+            if (development, player_eye) != (coach.development, coach.player_eye):
+                self.career_ratings.setdefault(cid, []).append((year - 1, coach.development, coach.player_eye))
+                self.coaches[cid] = replace(coach, development=development, player_eye=player_eye)
+        self.career_year = year
+        return True
 
     def validate_coverage(self, school_ids):
         active = [c for c in self.coaches.values() if c.retired_on is None]
@@ -372,7 +431,7 @@ class CoachBook:
         return tuple(out)
 
     def practice_for(self, school_id: str, month: date) -> tuple[str | None, int | None, float]:
-        """対象月1日の在任者と育成力・練習倍率。育成力は人物の固定能力。
+        """対象月1日の在任者と、その時点の育成力・練習倍率。
 
         翌月の成長処理日や現在の所属は使わない。将来、月途中の異動が
         加わっても当月は月初の人物を使い、翌月から交代を反映する。
@@ -403,7 +462,7 @@ class CoachBook:
             return 0.0
         bonus = s[group]
         tenure = year - coach.appointment_year
-        return min(1.0, _band_probability(s["age_probabilities"], age)
+        return min(1.0, _band_value(s["age_probabilities"], age)
                    + min(bonus["maximum_bonus"],
                          max(0, tenure - bonus["tenure_threshold"]) * bonus["per_year"]))
 
@@ -465,7 +524,7 @@ class CoachBook:
                 retired.add(cid)
             elif ownership in (*self.config["public_ownership_types"], "private"):
                 completed = year - coach.appointment_year
-                if rng.random() < _band_probability(self.config["transfer"][group], completed):
+                if rng.random() < _band_value(self.config["transfer"][group], completed):
                     movers.setdefault(region, []).append(cid)
 
         # 全異動候補と空席を確定。各県・設置者の二部マッチングで本人の学校を除外する。
@@ -509,7 +568,8 @@ class CoachBook:
         occupied = {c.school_id for c in updated.values() if c.retired_on is None}
         generation = load_config(self._root / "config/coaches/coach_generation_v1.json",
                                  expected_config_id="coach_generation_v1").payload
-        generation = {**generation, "age": self.config["successor_age"]}
+        generation = {**generation, **self.career_config["successor_abilities"],
+                      "age": self.config["successor_age"]}
         names = name_generator(str(self._root))
         ids = rng_for(self.seed, f"coaches:successor:ids:{year}")
         for sid in sorted(set(repo.schools) - occupied):

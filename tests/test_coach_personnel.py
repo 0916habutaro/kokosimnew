@@ -54,6 +54,45 @@ def identity(coach):
 
 
 class CoachPersonnelTests(unittest.TestCase):
+    def test_career_update_only_changes_two_abilities_and_keeps_experience_after_transfer(self):
+        repo, book = fixture()
+        book.career_config["experience_by_completed_years"] = [[1, 2], [11, 1]]
+        book.career_config["change_stddev"] = 0
+        book.coaches["COACH-B"] = replace(book.coaches["COACH-B"], birth_year=1957, player_eye=1)
+        book.coaches["COACH-C"] = replace(book.coaches["COACH-C"], development=100)
+        before = dict(book.coaches)
+        self.assertFalse(book.update_career(date(2027, 3, 31)))
+        self.assertTrue(book.update_career(date(2027, 4, 1)))
+        self.assertFalse(book.update_career(date(2027, 4, 1)))
+        for cid, development, eye in (("COACH-A", 41, 51), ("COACH-B", 39, 1), ("COACH-C", 100, 51)):
+            self.assertEqual(replace(before[cid], development=development, player_eye=eye), book.coaches[cid])
+        book.update(date(2027, 4, 1), repo)
+        moved = book.coaches["COACH-A"]
+        self.assertNotEqual("A", moved.school_id)
+        self.assertEqual(1, moved.view(date(2027, 4, 1))["tenure_years"])
+        self.assertEqual(12, book.career_years(moved, 2027))
+        book.update_career(date(2028, 4, 1))
+        self.assertEqual(42, book.coaches["COACH-A"].development)
+        self.assertEqual(41, book.practice_for(moved.school_id, date(2028, 3, 1))[1])
+        self.assertEqual(before["COACH-A"], book.for_school("A", date(2027, 3, 31)))
+
+    def test_career_values_and_dated_lookup_survive_save_and_resume(self):
+        repo, book = fixture()
+        _, same_seed = fixture()
+        day = date(2027, 4, 1)
+        for candidate in (book, same_seed):
+            candidate.update_career(day)
+            candidate.update(day, repo)
+        loaded = pickle.loads(pickle.dumps(book))
+        self.assertEqual(same_seed.coaches, loaded.coaches)
+        self.assertEqual(book.career_ratings, loaded.career_ratings)
+        self.assertEqual(book.for_school("A", date(2027, 3, 31)), loaded.for_school("A", date(2027, 3, 31)))
+        self.assertFalse(loaded.update_career(day))
+        for candidate in (same_seed, loaded):
+            candidate.update_career(date(2028, 4, 1))
+        self.assertEqual(same_seed.coaches, loaded.coaches)
+        self.assertEqual(same_seed.career_ratings, loaded.career_ratings)
+
     def test_batch_transfers_preserve_identity_and_date_specific_tenure(self):
         repo, book = fixture()
         before = dict(book.coaches)
@@ -255,6 +294,7 @@ class CoachPersonnelServiceTests(unittest.TestCase):
             loaded = service().load_game("personnel")
             self.assertEqual(left.coaches, loaded.state.coaches.coaches)
             self.assertEqual(left.events, loaded.state.coaches.events)
+            self.assertEqual(left.career_ratings, loaded.state.coaches.career_ratings)
 
 
 
@@ -262,17 +302,17 @@ class PublicTransferRateTests(unittest.TestCase):
     """公立の異動（coach_personnel_v1 の transfer.public）：名物監督が長く残る（2026-11-18）。"""
 
     def test_public_transfers_are_rare_until_long_tenure(self):
-        from game_core.coaches import _band_probability
+        from game_core.coaches import _band_value
 
         book = CoachBook([], seed=7)
         public = book.config["transfer"]["public"]
         # 在任2年までは異動しない。20年までは年6%以下、20年目からは増える
-        self.assertEqual(0.0, _band_probability(public, 2))
-        self.assertLessEqual(max(_band_probability(public, y) for y in range(1, 20)), 0.06)
-        self.assertGreater(_band_probability(public, 20), _band_probability(public, 19))
+        self.assertEqual(0.0, _band_value(public, 2))
+        self.assertLessEqual(max(_band_value(public, y) for y in range(1, 20)), 0.06)
+        self.assertGreater(_band_value(public, 20), _band_value(public, 19))
         # 前の値（3年目12%・5年目25%・8年目40%）よりずっと低い
         for years, before in ((3, 0.12), (5, 0.25), (8, 0.4), (12, 0.55)):
-            self.assertLess(_band_probability(public, years), before / 2)
+            self.assertLess(_band_value(public, years), before / 2)
 
     def test_public_coaches_move_far_less_than_before(self):
         # 架空の公立100校。在任1〜10年の監督で10年進め、定年は止める。前の値と比べる

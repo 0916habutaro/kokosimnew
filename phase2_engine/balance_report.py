@@ -1247,13 +1247,13 @@ def _rank_key(label: str):
     return (label[:2], RANK_ORDER.index(label[2:]) if label[2:] in RANK_ORDER else 9)
 
 
-def _spread(values) -> dict:
+def _spread(values, *, digits=1) -> dict:
     ordered = sorted(values)
 
     def at(share):
         return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
 
-    return {"n": len(ordered), "mean": round(statistics.mean(ordered), 1),
+    return {"n": len(ordered), "mean": round(statistics.mean(ordered), digits),
             "p10": at(0.1), "p90": at(0.9)}
 
 
@@ -1280,8 +1280,25 @@ def initial_coach_reputation(book, reputation) -> dict:
     }
 
 
+def coach_career_distribution(book, year) -> dict:
+    active = [book.coaches[cid] for cid in book.active_by_school.values()]
+    by_age, by_career_years = defaultdict(list), defaultdict(list)
+    for coach in active:
+        age = year - coach.birth_year
+        career_years = book.career_years(coach, year)
+        by_age["70歳以上" if age >= 70 else "65〜69歳" if age >= 65 else "64歳以下"].append(coach)
+        by_career_years["1〜10年" if career_years <= 10 else "11年以上"].append(coach)
+
+    def abilities(coaches):
+        return {field: _spread((getattr(coach, field) for coach in coaches), digits=2)
+                for field in ("development", "player_eye")}
+
+    return {"all": abilities(active), "by_age": {band: abilities(coaches) for band, coaches in by_age.items()},
+            "by_career_years": {band: abilities(coaches) for band, coaches in by_career_years.items()}}
+
+
 def run_coach_personnel(seed: int, until: date) -> dict:
-    """試合・選手生成を省き、4月1日の監督人事を進める。"""
+    """試合・選手生成を省き、4月1日の能力更新と監督人事を進める。"""
     from game_core.annual_reputation import AnnualReputation
     from game_core.coaches import CoachBook
     from .repository import DataRepository
@@ -1290,13 +1307,16 @@ def run_coach_personnel(seed: int, until: date) -> dict:
     reputation = AnnualReputation(ROOT, seed)
     book = CoachBook.generate(ROOT, (repo.team(sid) for sid in repo.schools), seed, reputation=reputation)
     report = {"initial_reputation": initial_coach_reputation(book, reputation), "successors": {}}
+    report["career"] = {book.first_year: coach_career_distribution(book, book.first_year)}
     successors = []
     for year in range(book.first_year + 1, until.year + 1):
         day = date(year, 4, 1)
         if day > until:
             break
         start = len(book.events)
+        book.update_career(day)
         book.update(day, repo)
+        report["career"][year] = coach_career_distribution(book, year)
         values = [book.coaches[event.coach_id].reputation for event in book.events[start:]
                   if event.kind == "appointment"]
         if values:
@@ -2685,7 +2705,7 @@ def main(argv=None) -> int:
     parser.add_argument("--initial-reputation", action="store_true",
                         help="直近3年の夏の代表校の評判を、乱数加点前の値で集計する（試合は進めない）")
     parser.add_argument("--coach-personnel", action="store_true",
-                        help="開始時と新任の監督評判の分布を出す（試合は進めない）")
+                        help="開始時・新任の監督評判と年度ごとの能力の分布を出す（試合は進めない）")
     parser.add_argument("--min-team-games", type=int, default=8,
                         help="個人成績の上位に入れる選手のチームの最少試合数（年度ごと）")
     parser.add_argument("--actual-tournaments", type=int, default=10,
