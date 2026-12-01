@@ -503,6 +503,19 @@ def validate_school_intake(
                         key = f"school_intake.{group}.{name}.noise_scale.{ability}"
                         if _require_number(value, key) < 0:
                             raise ValueError(f"{key} must be >= 0")
+            if "lower_soft_cap" in rule:
+                limits = rule["lower_soft_cap"]
+                pitcher_scalars = set(adjustment["pitcher"]) - {"velocity_kmh"}
+                if group != "pitcher" or not isinstance(limits, dict) or not set(limits) <= pitcher_scalars:
+                    raise ValueError(f"school intake: {group}.{name}.lower_soft_cap unknown pitcher ability")
+                for ability, limit in limits.items():
+                    key = f"school_intake.{group}.{name}.lower_soft_cap.{ability}"
+                    if not isinstance(limit, dict) or set(limit) != {"knee", "floor"}:
+                        raise ValueError(f"{key} needs knee and floor")
+                    knee = _require_number(limit["knee"], f"{key}.knee")
+                    floor = _require_number(limit["floor"], f"{key}.floor")
+                    if not 1 <= floor < knee <= 100:
+                        raise ValueError(f"{key} needs 1 <= floor < knee <= 100")
         if abs(shares - 1.0) > 1e-9:
             raise ValueError(f"school intake: {group} type shares must sum to 1.0")
 

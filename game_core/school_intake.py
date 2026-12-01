@@ -616,6 +616,8 @@ class SchoolAwarePlayerAbilityGenerator:
 
         deferred: dict[str, int] = {}
         scalar_kind = "scalar" if player.primary_position == "P" else "fielder"
+        pitcher_type = self.params["player_types"]["pitcher"].get(talent.pitcher_type, {})
+        lower_caps = pitcher_type.get("lower_soft_cap", {})
 
         def value(ability_id: str, params: dict, weight: float, kind: str = "scalar",
                   low: int = 1, high: int = 100, defer: bool = False) -> int:
@@ -627,6 +629,8 @@ class SchoolAwarePlayerAbilityGenerator:
                 + weight * load * talent.talent + tilt
                 + float(params.get("stddev", defaults["stddev"])) * noise_scale * noise
             )
+            if lower := lower_caps.get(ability_id):
+                raw = -soft_cap(-raw, -float(lower["knee"]), -float(lower["floor"]))
             capped = self._soft_cap(raw, scalar_kind if kind == "scalar" else kind)
             full = _clamp_round(capped, low, high)
             if not defer:

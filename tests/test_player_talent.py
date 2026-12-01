@@ -186,6 +186,30 @@ class PlayerTalentTests(unittest.TestCase):
         self.assertEqual((flat.control, flat.stuff, flat.strikeout, flat.platoon_trait),
                          (wide.control, wide.stuff, wide.strikeout, wide.platoon_trait))
 
+    def test_lower_compression_raises_only_the_low_stamina_draws(self):
+        generator = self.generator
+        profile = self._profile("FAKE-LOW-STAMINA", 0.0)
+        rule = generator.params["player_types"]["pitcher"]["control"]
+        players = [_player(profile.school_id, n, "P") for n in range(1, 70)]
+
+        def generate(player):
+            return generator.generate(player, 2027, SEED, profile=profile, is_prospect=False)
+
+        with patch.dict(rule, {"lower_soft_cap": {}}):
+            control = [(player, snapshot) for player in players
+                       if (snapshot := generate(player)).pitcher_type == "control"]
+        self.assertTrue(any(snapshot.stamina < 29 for _, snapshot in control))
+        self.assertTrue(any(snapshot.stamina >= 42 for _, snapshot in control))
+        with patch.dict(rule, {"lower_soft_cap": {"stamina": {"knee": 42, "floor": 29}}}):
+            for player, before in control:
+                after = generate(player)
+                self.assertEqual(before.control, after.control)
+                self.assertEqual(before.platoon_trait, after.platoon_trait)
+                if before.stamina >= 42:
+                    self.assertEqual(before.stamina, after.stamina)
+                else:
+                    self.assertGreaterEqual(after.stamina, max(29, before.stamina))
+
     def test_each_main_ability_has_its_own_specialist_type(self):
         """主な能力ごとに、それが最も高くなる型がある（Sが一部の能力に偏らない）。"""
         batters = [
