@@ -264,7 +264,7 @@
     }
   },
   "upper_soft_cap": {
-    "description_ja": "入学時の能力の上の方を、上限（cap）に向かって緩やかに頭打ちにする。knee までは変えず、それより上は cap - (cap - knee) × exp(-(値 - knee) ÷ (cap - knee))。単調なので選手の順番は変わらない。投手の1〜100の能力と変化球は scalar、球速は velocity_kmh。野手の能力は fielder で上側を圧縮し、能力ごとの乱数を広げても90以上の人数が増えすぎないようにする",
+    "description_ja": "入学時の能力の上の方を、上限（cap）に向かって緩やかに頭打ちにする。knee までは変えず、それより上は cap - (cap - knee) × exp(-(値 - knee) ÷ (cap - knee))。単調なので選手の順番は変わらない。投手の1〜100の能力と変化球は scalar、球速は velocity_kmh。野手の全ての1〜100の能力は fielder で上側を圧縮し、能力ごとの乱数を広げても90以上の人数が増えすぎないようにする",
     "scalar": {
       "knee": 72,
       "cap": 96
