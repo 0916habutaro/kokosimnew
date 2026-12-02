@@ -527,6 +527,7 @@ class BalanceTally:
         speeds = []
         s_count = Counter()
         s_third = Counter()
+        s_third_players = 0
         a_one, a_two, fast145, fast150, fastest = Counter(), Counter(), Counter(), Counter(), {}
         total = 0
         for grade, pitcher, values in players:
@@ -539,6 +540,8 @@ class BalanceTally:
             a_one[grade] += high >= 1
             a_two[grade] += high >= 2
             if grade == 3:
+                s_third_players += any(value is not None and value >= 90
+                                       for name, value in values.items() if name != "velocity_kmh")
                 for name in (MAIN_PITCHER if pitcher else MAIN_BATTER):
                     if (values.get(name) or 0) >= 90:
                         s_third[name] += 1
@@ -563,6 +566,7 @@ class BalanceTally:
                 for g in (1, 2, 3)
             },
             "s_third_main": dict(sorted(s_third.items())),
+            "s_third_players": s_third_players,
         }
 
     def add_koshien_bench(self, year: int, season, rosters) -> None:
@@ -1253,6 +1257,56 @@ def _spread(values) -> dict:
             "p10": at(0.1), "p90": at(0.9)}
 
 
+def coach_reputation_distribution(values) -> dict:
+    return {**_spread(values), "min": min(values), "max": max(values),
+            "above_60": sum(value > 60 for value in values),
+            "at_least_70_share": round(sum(value >= 70 for value in values) / len(values), 4)}
+
+
+def initial_coach_reputation(book, reputation) -> dict:
+    shares = reputation.percentile_shares()
+    ranks, tenures = defaultdict(list), defaultdict(list)
+    for school, cid in book.active_by_school.items():
+        coach = book.coaches[cid]
+        rank = reputation.rank_for_share(shares[school]) if school in shares else "ランクなし"
+        ranks[rank].append(coach.reputation)
+        tenure = book.first_year - coach.appointment_year + 1
+        band = "1〜3年" if tenure <= 3 else "4〜9年" if tenure < 10 else "10年以上"
+        tenures[band].append(coach.reputation)
+    return {
+        "all": coach_reputation_distribution([value for values in ranks.values() for value in values]),
+        "by_rank": {key: coach_reputation_distribution(values) for key, values in ranks.items()},
+        "by_tenure": {key: coach_reputation_distribution(values) for key, values in tenures.items()},
+    }
+
+
+def run_coach_personnel(seed: int, until: date) -> dict:
+    """試合・選手生成を省き、4月1日の監督人事を進める。"""
+    from game_core.annual_reputation import AnnualReputation
+    from game_core.coaches import CoachBook
+    from .repository import DataRepository
+
+    repo = DataRepository(ROOT / "data")
+    reputation = AnnualReputation(ROOT, seed)
+    book = CoachBook.generate(ROOT, (repo.team(sid) for sid in repo.schools), seed, reputation=reputation)
+    report = {"initial_reputation": initial_coach_reputation(book, reputation), "successors": {}}
+    successors = []
+    for year in range(book.first_year + 1, until.year + 1):
+        day = date(year, 4, 1)
+        if day > until:
+            break
+        start = len(book.events)
+        book.update(day, repo)
+        values = [book.coaches[event.coach_id].reputation for event in book.events[start:]
+                  if event.kind == "appointment"]
+        if values:
+            report["successors"][year] = coach_reputation_distribution(values)
+            successors.extend(values)
+    if successors:
+        report["all_successors"] = coach_reputation_distribution(successors)
+    return report
+
+
 def size_rows(book, year: int, repo):
     """4月1日の全校の (設置者, 評判のランク, 学年ごとの人数)。ランクはその日の評判（画面と同じ）。"""
     reputation = getattr(book, "reputation", None)
@@ -1876,6 +1930,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     second_year_reports = {}
     shape_reports = {}
     starter_reports = {}
+    intake_quality = {}
+    coach_reputation_means = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
@@ -1922,12 +1978,17 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
             if (today.month, today.day) == (4, 1):
                 writers.close_year(state, today.year - 1)
                 sizes = list(size_rows(state.rosters, today.year, repo))
+                if coaches is not None and coaches.active_by_school:
+                    coach_reputation_means[today.year] = round(statistics.mean(
+                        coaches.coaches[cid].reputation for cid in coaches.active_by_school.values()), 3)
                 tally.add_sizes(today.year, sizes, state.rosters.floor_hits.get(today.year, 0))
                 recruitment[today.year] = recruitment_summary(state.rosters, today.year)
                 if getattr(state, "reputation", None) is not None:
                     tally.add_top_reputation(today.year, state.reputation.values)
                     power.set_reputation(today.year, state.reputation)
-                    power.add_intake(today.year, state.reputation.values, intake_rows(state.rosters, today.year))
+                    rows = intake_rows(state.rosters, today.year)
+                    power.add_intake(today.year, state.reputation.values, rows)
+                    intake_quality[today.year] = round(statistics.mean(row[0] for row in rows.values()), 4)
             if (today.month, today.day) == (11, 1) and today.year in state.seasons:
                 tally.add_unions(today.year, state.seasons[today.year], tally.kind_of)
             if (today.month, today.day) == (8, 31):
@@ -1996,6 +2057,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         report.setdefault(year, {}).update(metrics)
     for year, totals in recruitment.items():
         report.setdefault(year, {})["recruitment"] = totals
+    for year, value in intake_quality.items():
+        report[year]["intake_quality_z_mean"] = value
+    for year, value in coach_reputation_means.items():
+        report.setdefault(year, {})["active_coach_reputation_mean"] = value
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
         report[year]["second_year_top8"] = second_year_reports[year]
@@ -2349,6 +2414,10 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                 f"  {label}地区大会の組み合わせ: 同じ県どうしの初戦 {rg['same_prefecture_first_games']}、"
                 f"県1位どうしの初戦 {rg['rank1_first_games']}（当てない地区 {rg['rank1_first_games_where_forbidden']}）、"
                 f"1回戦免除 {rg['byes']}校、決まりをゆるめた地区 {rg['relaxed_regions']}")
+        if row.get("active_coach_reputation_mean") is not None:
+            lines.append(f"  4月1日の現役監督 全国平均評判 {row['active_coach_reputation_mean']:.3f}")
+        if row.get("intake_quality_z_mean") is not None:
+            lines.append(f"  4月1日の入部品質 全国平均 z {row['intake_quality_z_mean']:+.4f}")
         ro = row.get("rosters")
         if ro:
             lines.append(f"  3年の投手 {ro['third_year_pitchers']}人: 平均 {ro['velocity_mean']}km/h / "
@@ -2365,6 +2434,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                     for g in ("1", "2", "3")))
                 lines.append("  3年のS（主な能力）: " + " ".join(
                     f"{k}:{v}" for k, v in ro["s_third_main"].items()))
+                if "s_third_players" in ro:
+                    lines.append(f"  3年の能力にSを1つ以上持つ選手 {ro['s_third_players']:g}人")
         if prefectures := row.get("prefecture_reputation"):
             lines.append("  都道府県別の評判と主力の強さ（7月1日）")
             lines += format_prefecture_reputation(prefectures, show_prefectures=year == years[0])
@@ -2550,7 +2621,7 @@ def _starting_roster_ace_matchups():
     book = new_roster_book(repo, ACE_TABLE_SEED)
     book.reputation = AnnualReputation(ROOT, ACE_TABLE_SEED)
     book.coaches = CoachBook.generate(ROOT, (repo.team(sid) for sid in repo.schools),
-                                      ACE_TABLE_SEED, first_year=book.first_year)
+                                      ACE_TABLE_SEED, first_year=book.first_year, reputation=book.reputation)
     book.build_rosters(book.first_year)
     return _ace_matchups(book)
 
@@ -2613,6 +2684,8 @@ def main(argv=None) -> int:
                         help="能力ごとの効きの表だけを出す（試合は進めない）")
     parser.add_argument("--initial-reputation", action="store_true",
                         help="直近3年の夏の代表校の評判を、乱数加点前の値で集計する（試合は進めない）")
+    parser.add_argument("--coach-personnel", action="store_true",
+                        help="開始時と新任の監督評判の分布を出す（試合は進めない）")
     parser.add_argument("--min-team-games", type=int, default=8,
                         help="個人成績の上位に入れる選手のチームの最少試合数（年度ごと）")
     parser.add_argument("--actual-tournaments", type=int, default=10,
@@ -2656,6 +2729,13 @@ def main(argv=None) -> int:
         parser.error("--seeds と --until が必要です（--ability-table、--initial-reputation のときは不要）")
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
     until = date.fromisoformat(args.until)
+    if args.coach_personnel:
+        result = {str(seed): run_coach_personnel(seed, until) for seed in seeds}
+        output = json.dumps(result, ensure_ascii=False, indent=1)
+        print(output)
+        if args.json:
+            args.json.write_text(output + "\n", encoding="utf-8")
+        return 0
     started = time.time()
     exports = {
         "matches": args.matches_csv, "schools": args.schools_csv,

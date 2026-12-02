@@ -14,9 +14,9 @@ from phase2_engine.models import Team
 _INTAKE = CoachBook([], seed=7).intake_config
 
 
-def coach_z(reputation):
+def coach_z(reputation, national_mean):
     """config/coaches/coach_intake_v1.json の値で、監督の評判から新入生の上乗せ（z）。"""
-    z = (reputation - _INTAKE["neutral_reputation"]) * _INTAKE["z_per_reputation_point"]
+    z = (reputation - national_mean) * _INTAKE["z_per_reputation_point"]
     return round(max(-_INTAKE["max_abs_z"], min(_INTAKE["max_abs_z"], z)), 6)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,12 +85,32 @@ class CoachIntakeTests(unittest.TestCase):
             effects.append(z)
         self.assertEqual(0, effects[2])
         self.assertEqual(sorted(effects), effects)
-        self.assertEqual(coach_z(80), effects[3])
-        self.assertEqual(coach_z(20), effects[1])
+        self.assertEqual(coach_z(80, 60), effects[3])
+        self.assertEqual(coach_z(20, 40), effects[1])
         self.assertGreater(effects[3], 0)
         # 監督が勢力図を動かす力（2026-11-18）：評判80の上乗せは前（z 0.12）よりはっきり大きい
         self.assertGreaterEqual(effects[3], 0.3)
         self.assertGreater(effects[4], effects[3])
+
+    def test_rating_uses_the_current_national_mean_without_rewriting_the_prior_year(self):
+        f = books(80)
+        book = f[1]
+        annual(f, 2027)
+        self.assertEqual(-0.25, book.intake_for('FAKE-B', 2027)[2])
+        book.coaches['C-FAKE-A'] = replace(book.coaches['C-FAKE-A'], reputation=20)
+        annual(f, 2028)
+        self.assertEqual(-0.25, book.intake_for('FAKE-B', 2027)[2])
+        self.assertEqual(('C-FAKE-B', 50, 0.25), book.intake_for('FAKE-B', 2028))
+        self.assertAlmostEqual(0, sum(book.intake_for(sid, 2028)[2] for sid in f[0].schools))
+
+    def test_coach_effect_respects_the_cap_and_uses_the_fractional_mean(self):
+        f = books(100)
+        book = f[1]
+        book.coaches['C-FAKE-B'] = replace(book.coaches['C-FAKE-B'], reputation=23)
+        annual(f, 2027)
+        self.assertEqual(0.9, book.intake_for('FAKE-A', 2027)[2])
+        self.assertEqual(-0.866667, book.intake_for('FAKE-B', 2027)[2])
+        self.assertEqual(-0.191667, book.intake_for('FAKE-C', 2027)[2])
 
     def test_initial_players_and_random_cohort_are_unchanged(self):
         f, control = books(80), books(80, zero=True)
@@ -105,7 +125,7 @@ class CoachIntakeTests(unittest.TestCase):
         b = right.ability_generator.intake_model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7)
         self.assertEqual(a.program_quality_z, b.program_quality_z)
         self.assertEqual(a.cohort_quality_z, b.cohort_quality_z)
-        self.assertAlmostEqual(coach_z(80), a.intake_quality_z-b.intake_quality_z, places=5)
+        self.assertAlmostEqual(coach_z(80, 60), a.intake_quality_z-b.intake_quality_z, places=5)
         self.assertEqual((None, None, 0.0), f[1].intake_for('FAKE-A', 2026))
 
     def test_high_reputation_raises_freshmen_without_changing_potential(self):
@@ -136,9 +156,9 @@ class CoachIntakeTests(unittest.TestCase):
         annual(f, 2028)
         destination = coaches.coaches['C-FAKE-A'].school_id
         self.assertNotEqual('FAKE-A', destination)
-        self.assertEqual(('C-FAKE-A', 80, coach_z(80)), coaches.intake_for(destination, 2028))
+        self.assertEqual(('C-FAKE-A', 80, coach_z(80, 60)), coaches.intake_for(destination, 2028))
         self.assertEqual(50, coaches.intake_for('FAKE-A', 2028)[1])
-        self.assertEqual(('C-FAKE-A', 80, coach_z(80)), coaches.intake_for('FAKE-A', 2027))
+        self.assertEqual(('C-FAKE-A', 80, coach_z(80, 60)), coaches.intake_for('FAKE-A', 2027))
         self.assertEqual(old_values, abilities(rosters, before))
         for sid in repo.schools:
             rosters.roster(2027, sid)
@@ -150,8 +170,9 @@ class CoachIntakeTests(unittest.TestCase):
         annual(f, 2029)
         current = coaches.for_school(destination)
         self.assertNotEqual('C-FAKE-A', current.coach_id)
-        self.assertEqual(current.coach_id, coaches.intake_for(destination, 2029)[0])
-        self.assertEqual(('C-FAKE-A', 80, coach_z(80)), coaches.intake_for(destination, 2028))
+        self.assertEqual((current.coach_id, current.reputation, coach_z(current.reputation, (100 + current.reputation) / 3)),
+                         coaches.intake_for(destination, 2029))
+        self.assertEqual(('C-FAKE-A', 80, coach_z(80, 60)), coaches.intake_for(destination, 2028))
 
     def test_delayed_generation_and_load_use_entry_coach_and_frozen_rating(self):
         early, delayed = books(80), books(80)
@@ -168,10 +189,10 @@ class CoachIntakeTests(unittest.TestCase):
         loaded = pickle.loads(pickle.dumps(saved))
         loaded.bind(repo.team)
         self.assertEqual(expected, abilities(loaded, freshmen(loaded, 2027)))
-        self.assertEqual(('C-FAKE-A', 80, coach_z(80)), loaded.coaches.intake_for('FAKE-A', 2027))
+        self.assertEqual(('C-FAKE-A', 80, coach_z(80, 60)), loaded.coaches.intake_for('FAKE-A', 2027))
         self.assertEqual(2, len(loaded.coaches.intake_ratings['C-FAKE-A']))
         destination = coaches.coaches['C-FAKE-A'].school_id
-        self.assertEqual(('C-FAKE-A', 20, coach_z(20)), loaded.coaches.intake_for(destination, 2028))
+        self.assertEqual(('C-FAKE-A', 20, coach_z(20, 40)), loaded.coaches.intake_for(destination, 2028))
         self.assertFalse(loaded.coaches.finalize_intake(2028))
 
     def test_fixed_school_reputation_remains_independent(self):
@@ -246,7 +267,7 @@ class CoachIntakeTests(unittest.TestCase):
         f[2].intake_by_year[2027]['FAKE-A'] = 2.0
         profile = model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7)
         self.assertEqual(3.5, profile.intake_quality_z)
-        self.assertEqual(coach_z(100), profile.coach_quality_z)
+        self.assertEqual(coach_z(100, 200 / 3), profile.coach_quality_z)
         f[2].intake_by_year[2027]['FAKE-A'] = -2.0
         self.assertEqual(-3.5, model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7).intake_quality_z)
 

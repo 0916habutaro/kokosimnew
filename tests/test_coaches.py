@@ -8,10 +8,12 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from game_core.coaches import CoachBook
+from game_core.coaches import CoachBook, _draw_coach, _initial_reputation
+from game_core.player_names import name_generator
 from phase2_engine import DataRepository, LiveGameService, PLAYER_RESOLVER_CONTRACT
 from phase2_engine.models import Team
 from phase2_engine.screen.data import GameScreenData
@@ -42,7 +44,8 @@ class CoachGenerationTests(unittest.TestCase):
                 self.assertTrue(1 <= view["tenure_years"] <= config["tenure"]["max"])
                 self.assertGreaterEqual(coach.appointment_year - coach.birth_year,
                                         config["minimum_appointment_age"])
-            for field in ("reputation", "development", "pitching_change", "player_selection",
+            self.assertTrue(all(1 <= c.reputation <= 100 for c in coaches))
+            for field in ("development", "pitching_change", "player_selection",
                           "lineup_style", "form_reliance", "pitcher_shuffle", "player_eye"):
                 values = [getattr(c, field) for c in coaches]
                 spec = config[field]
@@ -50,6 +53,35 @@ class CoachGenerationTests(unittest.TestCase):
                 self.assertAlmostEqual(spec["mean"], statistics.mean(values), delta=2)
                 self.assertGreater(statistics.pstdev(values), spec["stddev"] * .8)
                 self.assertLess(sum(v < 20 or v > 80 for v in values) / len(values), .15)
+
+    def test_initial_reputation_interpolates_rank_and_tenure(self):
+        successor = {"min": 1, "max": 60, "mean": 40, "stddev": 8}
+        initial = {"min": 1, "max": 100, "stddev": 8, "full_weight_year": 9}
+        anchors = [(0.0, 44), (0.5, 60), (0.8, 80)]
+        self.assertEqual(successor, _initial_reputation(1, 1, successor, initial, anchors))
+        self.assertEqual(46, _initial_reputation(0.25, 5, successor, initial, anchors)["mean"])
+        self.assertEqual(52, _initial_reputation(0.25, 9, successor, initial, anchors)["mean"])
+        self.assertEqual(80, _initial_reputation(1, 20, successor, initial, anchors)["mean"])
+
+    def test_successor_draw_uses_its_own_mean_and_cap(self):
+        team = Team("FAKE-A", "FAKE-P", "架空高校", "13")
+        names = name_generator(str(ROOT))
+        config = json.loads((ROOT / "config/coaches/coach_generation_v1.json").read_text(encoding="utf-8"))
+        spec = config["successor_reputation"]
+        for draw, expected in ((spec["mean"], spec["mean"]), (1000, spec["max"])):
+            rng = random.Random(8)
+            with patch.object(rng, "gauss", side_effect=[draw] + [50] * 10) as normal:
+                coach = _draw_coach(team, 2027, rng, "C-1", names, config, initial=False)
+            self.assertEqual((spec["mean"], spec["stddev"]), normal.call_args_list[0].args)
+            self.assertEqual(expected, coach.reputation)
+
+    def test_initial_reputation_rejects_a_lower_target_at_a_higher_rank(self):
+        config = json.loads((ROOT / "config/coaches/coach_generation_v1.json").read_text(encoding="utf-8"))
+        config["initial_reputation"]["rank_targets"] = {"A": 60, "B": 70}
+        reputation = SimpleNamespace(rank_labels=[("A", 0.8), ("B", 0.0)])
+        with patch("game_core.coaches.load_config", return_value=SimpleNamespace(payload=config)):
+            with self.assertRaisesRegex(ValueError, "must not decrease with school rank"):
+                CoachBook.generate(ROOT, [], 7, reputation=reputation)
 
     def test_seed_reproducibility_order_and_global_random_isolation(self):
         state = random.getstate()
