@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import asdict, dataclass, replace
 from datetime import date
+from itertools import pairwise
 import math
 import random
 from pathlib import Path
@@ -560,6 +561,8 @@ class CoachBook:
                 or any(not initial["min"] <= value <= initial["max"] for value in targets.values())):
             raise ValueError("invalid initial coach reputation configuration")
         anchors = sorted((float(share), targets[rank]) for rank, share in reputation.rank_labels)
+        if any(lower > higher for (_, lower), (_, higher) in pairwise(anchors)):
+            raise ValueError("initial coach reputation targets must not decrease with school rank")
         shares = reputation.percentile_shares()
         names = name_generator(str(root))
         coaches = []

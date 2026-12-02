@@ -8,6 +8,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,14 @@ class CoachGenerationTests(unittest.TestCase):
                 coach = _draw_coach(team, 2027, rng, "C-1", names, config, initial=False)
             self.assertEqual((spec["mean"], spec["stddev"]), normal.call_args_list[0].args)
             self.assertEqual(expected, coach.reputation)
+
+    def test_initial_reputation_rejects_a_lower_target_at_a_higher_rank(self):
+        config = json.loads((ROOT / "config/coaches/coach_generation_v1.json").read_text(encoding="utf-8"))
+        config["initial_reputation"]["rank_targets"] = {"A": 60, "B": 70}
+        reputation = SimpleNamespace(rank_labels=[("A", 0.8), ("B", 0.0)])
+        with patch("game_core.coaches.load_config", return_value=SimpleNamespace(payload=config)):
+            with self.assertRaisesRegex(ValueError, "must not decrease with school rank"):
+                CoachBook.generate(ROOT, [], 7, reputation=reputation)
 
     def test_seed_reproducibility_order_and_global_random_isolation(self):
         state = random.getstate()
