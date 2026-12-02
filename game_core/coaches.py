@@ -7,6 +7,7 @@ from datetime import date
 import math
 import random
 from pathlib import Path
+from statistics import mean
 
 from phase2_engine.randomness import namespaced_seed, rng_for
 from phase2_engine.school_year import school_year_of
@@ -159,7 +160,7 @@ class CoachBook:
         self.intake_config = load_config(self._root / "config/coaches/coach_intake_v1.json",
                                         expected_config_id="coach_intake_v1").payload
         effect = self.intake_config
-        if (effect["first_entry_year"] < 2027 or effect["neutral_reputation"] != 50
+        if (effect["first_entry_year"] < 2027
                 or not math.isfinite(effect["z_per_reputation_point"])
                 or effect["z_per_reputation_point"] < 0
                 or not math.isfinite(effect["max_abs_z"]) or effect["max_abs_z"] < 0):
@@ -412,14 +413,13 @@ class CoachBook:
         if year != self.intake_year + 1 or year != self.updated_year:
             raise ValueError("coach intake must follow annual personnel consecutively")
         effect = self.intake_config
-        if year >= effect["first_entry_year"]:
-            for cid in sorted(self.active_by_school.values()):
-                reputation = self.coaches[cid].reputation
-                if not 1 <= reputation <= 100:
-                    raise ValueError("coach reputation must be between one and one hundred")
-            for cid in sorted(self.active_by_school.values()):
-                reputation = self.coaches[cid].reputation
-                z = (reputation - effect["neutral_reputation"]) * effect["z_per_reputation_point"]
+        if year >= effect["first_entry_year"] and self.active_by_school:
+            reputations = {cid: self.coaches[cid].reputation for cid in sorted(self.active_by_school.values())}
+            if any(not 1 <= reputation <= 100 for reputation in reputations.values()):
+                raise ValueError("coach reputation must be between one and one hundred")
+            national_mean = mean(reputations.values())
+            for cid, reputation in reputations.items():
+                z = (reputation - national_mean) * effect["z_per_reputation_point"]
                 z = round(max(-effect["max_abs_z"], min(effect["max_abs_z"], z)), 6)
                 previous = self.intake_ratings.get(cid, [])
                 if not previous or (previous[-1].reputation, previous[-1].quality_z) != (reputation, z):

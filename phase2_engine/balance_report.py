@@ -1931,6 +1931,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     shape_reports = {}
     starter_reports = {}
     intake_quality = {}
+    coach_reputation_means = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
@@ -1977,6 +1978,9 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
             if (today.month, today.day) == (4, 1):
                 writers.close_year(state, today.year - 1)
                 sizes = list(size_rows(state.rosters, today.year, repo))
+                if coaches is not None and coaches.active_by_school:
+                    coach_reputation_means[today.year] = round(statistics.mean(
+                        coaches.coaches[cid].reputation for cid in coaches.active_by_school.values()), 3)
                 tally.add_sizes(today.year, sizes, state.rosters.floor_hits.get(today.year, 0))
                 recruitment[today.year] = recruitment_summary(state.rosters, today.year)
                 if getattr(state, "reputation", None) is not None:
@@ -2055,6 +2059,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         report.setdefault(year, {})["recruitment"] = totals
     for year, value in intake_quality.items():
         report[year]["intake_quality_z_mean"] = value
+    for year, value in coach_reputation_means.items():
+        report.setdefault(year, {})["active_coach_reputation_mean"] = value
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
         report[year]["second_year_top8"] = second_year_reports[year]
@@ -2408,6 +2414,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                 f"  {label}地区大会の組み合わせ: 同じ県どうしの初戦 {rg['same_prefecture_first_games']}、"
                 f"県1位どうしの初戦 {rg['rank1_first_games']}（当てない地区 {rg['rank1_first_games_where_forbidden']}）、"
                 f"1回戦免除 {rg['byes']}校、決まりをゆるめた地区 {rg['relaxed_regions']}")
+        if row.get("active_coach_reputation_mean") is not None:
+            lines.append(f"  4月1日の現役監督 全国平均評判 {row['active_coach_reputation_mean']:.3f}")
         if row.get("intake_quality_z_mean") is not None:
             lines.append(f"  4月1日の入部品質 全国平均 z {row['intake_quality_z_mean']:+.4f}")
         ro = row.get("rosters")
