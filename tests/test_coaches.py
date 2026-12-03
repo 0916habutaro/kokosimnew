@@ -83,6 +83,22 @@ class CoachGenerationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must not decrease with school rank"):
                 CoachBook.generate(ROOT, [], 7, reputation=reputation)
 
+    def test_initial_rookie_uses_the_same_ability_distribution_as_a_successor(self):
+        team = Team("FAKE-A", "FAKE-P", "架空高校", "13")
+        config_dir = ROOT / "config/coaches"
+        config = json.loads((config_dir / "coach_generation_v1.json").read_text(encoding="utf-8"))
+        career = json.loads((config_dir / "coach_career_v1.json").read_text(encoding="utf-8"))
+        names = name_generator(str(ROOT))
+        for age, expected in ((career["initial_experience_reference_age"], career["successor_abilities"]),
+                              (60, config)):
+            rng = random.Random(8)
+            with patch.object(rng, "triangular", side_effect=[age, 1]), \
+                    patch.object(rng, "gauss", side_effect=lambda mean, deviation: mean) as gauss:
+                _draw_coach(team, 2026, rng, "C-1", names, config, initial=True, career=career)
+            for field, index in (("development", 1), ("player_eye", -1)):
+                self.assertEqual((expected[field]["mean"], expected[field]["stddev"]),
+                                 gauss.call_args_list[index].args)
+
     def test_seed_reproducibility_order_and_global_random_isolation(self):
         state = random.getstate()
         left = CoachBook.generate(ROOT, self.teams, 7)

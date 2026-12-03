@@ -105,19 +105,27 @@ def _initial_reputation(share, tenure, successor, initial, anchors):
     return {**initial, "mean": successor["mean"] + weight * (target - successor["mean"])}
 
 
-def _draw_coach(team, year, rng, coach_id, names, config, *, initial, share=0.0, anchors=()):
+def _initial_career_years(age, school_tenure, config):
+    return max(school_tenure, age - config["initial_experience_reference_age"])
+
+
+def _draw_coach(team, year, rng, coach_id, names, config, *, initial, share=0.0, anchors=(), career=None):
     def triangular(spec):
         return round(rng.triangular(spec["min"], spec["max"], spec["mode"]))
 
     def normal(s):
         return round(max(s["min"], min(s["max"], rng.gauss(s["mean"], s["stddev"]))))
 
-    def ability(field):
-        return normal(config[field])
-
     age = triangular(config["age"])
     tenure = (min(triangular(config["tenure"]), age - config["minimum_appointment_age"] + 1)
               if initial else 1)
+    rookie_abilities = {}
+    if initial and _initial_career_years(age, tenure, career) == 1:
+        rookie_abilities = career["successor_abilities"]
+
+    def ability(field):
+        return normal(rookie_abilities.get(field, config[field]))
+
     name = (names.surnames[team.prefecture_code].choose(rng)
             + names.config["display_separator"] + names.given_names.choose(rng))
     reputation = config["successor_reputation"]
@@ -142,7 +150,7 @@ def _band_value(bands, value):
 class CoachBook:
     """人物IDを主キーにする。所属は学校IDで保持し、表示名から結び付けない。"""
 
-    def __init__(self, coaches, *, seed=0, first_year=2026, root=ROOT):
+    def __init__(self, coaches, *, seed=0, first_year=2026, root=ROOT, career_config=None):
         self.coaches = {}
         schools = set()
         for coach in coaches:
@@ -156,9 +164,12 @@ class CoachBook:
         # 変化の直前の年度と値を記録し、4月の処理後も3月分の練習に当時の育成力を使う。
         self.career_ratings: dict[str, list[tuple[int, int, int]]] = {}
         self.bind(root)
-        self.career_config = load_config(self._root / "config/coaches/coach_career_v1.json",
-                                         expected_config_id="coach_career_v1").payload
-        career = self.career_config
+        self.career_config = career = (load_config(self._root / "config/coaches/coach_career_v1.json",
+                                                    expected_config_id="coach_career_v1").payload
+                                       if career_config is None else career_config)
+        reference_age = career["initial_experience_reference_age"]
+        if type(reference_age) is not int or not 1 <= reference_age <= 100:
+            raise ValueError("invalid initial coach experience reference age")
         for key in ("experience_by_completed_years", "aging_by_age"):
             bands = career[key]
             minimums = [minimum for minimum, _ in bands]
@@ -272,7 +283,13 @@ class CoachBook:
         changes = {}
         self._career_start = {}
         for event in self.events:
-            self._career_start.setdefault(event.coach_id, int(event.date[:4]))
+            if event.kind in ("initial", "appointment"):
+                start = int(event.date[:4])
+                if event.kind == "initial":
+                    age = self.first_year - self.coaches[event.coach_id].birth_year
+                    tenure = self.first_year - start + 1
+                    start = self.first_year - _initial_career_years(age, tenure, self.career_config) + 1
+                self._career_start[event.coach_id] = start
             if event.from_school_id:
                 changes.setdefault(event.from_school_id, {}).setdefault(event.date, None)
             if event.to_school_id:
@@ -625,6 +642,8 @@ class CoachBook:
             raise ValueError("initial coach reputation targets must not decrease with school rank")
         shares = reputation.percentile_shares()
         names = name_generator(str(root))
+        career = load_config(root / "config/coaches/coach_career_v1.json",
+                             expected_config_id="coach_career_v1").payload
         coaches = []
         # 人物IDは学校IDを含まない専用乱数。氏名・能力の抽選とも分離する。
         ids = rng_for(seed, "coaches:initial:ids")
@@ -632,5 +651,5 @@ class CoachBook:
             rng = rng_for(seed, f"coaches:initial:{team.school_id}")
             coaches.append(_draw_coach(team, first_year, rng, f"COACH-{ids.getrandbits(128):032x}",
                                        names, config, initial=True, share=shares.get(team.school_id, 0.0),
-                                       anchors=anchors))
-        return cls(coaches, seed=seed, first_year=first_year, root=root)
+                                       anchors=anchors, career=career))
+        return cls(coaches, seed=seed, first_year=first_year, root=root, career_config=career)

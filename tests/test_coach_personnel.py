@@ -70,11 +70,21 @@ class CoachPersonnelTests(unittest.TestCase):
         moved = book.coaches["COACH-A"]
         self.assertNotEqual("A", moved.school_id)
         self.assertEqual(1, moved.view(date(2027, 4, 1))["tenure_years"])
-        self.assertEqual(12, book.career_years(moved, 2027))
+        self.assertEqual(2027 - moved.birth_year - book.career_config["initial_experience_reference_age"],
+                         book.career_years(moved, 2027))
         book.update_career(date(2028, 4, 1))
         self.assertEqual(42, book.coaches["COACH-A"].development)
         self.assertEqual(41, book.practice_for(moved.school_id, date(2028, 3, 1))[1])
         self.assertEqual(before["COACH-A"], book.for_school("A", date(2027, 3, 31)))
+
+    def test_initial_veteran_with_short_school_tenure_uses_estimated_experience(self):
+        veteran = Coach("COACH-A", "架空 監督", 1971, "A", 2024, 50, 40, 60, 30)
+        book = CoachBook([veteran])
+        book.career_config["change_stddev"] = 0
+        self.assertEqual(3, veteran.view(date(2026, 4, 1))["tenure_years"])
+        self.assertEqual(25, book.career_years(veteran, 2026))
+        book.update_career(date(2027, 4, 1))
+        self.assertEqual(veteran, book.coaches[veteran.coach_id])
 
     def test_career_values_and_dated_lookup_survive_save_and_resume(self):
         repo, book = fixture()
