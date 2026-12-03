@@ -63,6 +63,7 @@ class PlayerCareerYearTests(unittest.TestCase):
         cls.before_boundary_restored = (cls.before_boundary == roster_values())
         cls.service.next_day(cls.march, autosave=False)
         cls.after_boundary_date = cls.march.state.current_date
+        cls.after_boundary_coaches = dict(cls.march.state.coaches.coaches)
         after_boundary = pickle.loads(pickle.dumps(roster_values()))
         matches_after_boundary = cls.march.state.completed_results()
         cls.service.save_game(cls.march)
@@ -165,17 +166,23 @@ class PlayerCareerYearTests(unittest.TestCase):
             self.assertEqual("S", screen.school(sid)["reputation_rank"])
 
     def test_coaches_survive_year_boundary_and_reload(self):
-        self.assertLessEqual(set(self.initial_coaches), set(self.session.state.coaches.coaches))
-        self.assertEqual(2027, self.session.state.coaches.updated_year)
+        book = self.session.state.coaches
+        self.assertLessEqual(set(self.initial_coaches), set(book.coaches))
+        self.assertEqual(2027, book.updated_year)
+        self.assertEqual(2027, book.career_year)
+        self.assertEqual(self.after_boundary_coaches, book.coaches)
         for cid, coach in self.initial_coaches.items():
-            new = self.session.state.coaches.coaches[cid]
-            for field in ("display_name", "birth_year", "development", "pitching_change", "player_selection"):
+            new = book.coaches[cid]
+            for field in ("display_name", "birth_year", "pitching_change", "player_selection"):
                 self.assertEqual(getattr(coach, field), getattr(new, field))
             self.assertLessEqual(abs(new.reputation-coach.reputation),
-                                 self.session.state.coaches.annual_reputation.config['max_annual_change'])
-        self.assertEqual(2027,self.session.state.coaches.annual_reputation.updated_year)
+                                 book.annual_reputation.config['max_annual_change'])
+        for field in ("development", "player_eye"):
+            self.assertTrue(any(getattr(coach, field) != getattr(book.coaches[cid], field)
+                                for cid, coach in self.initial_coaches.items()), field)
+        self.assertEqual(2027, book.annual_reputation.updated_year)
         sid = next(iter(self.initial_coaches.values())).school_id
-        coach = self.session.state.coaches.for_school(sid)
+        coach = book.for_school(sid)
         shown = GameScreenData(self.service, self.session).school(sid)["coach"]
         self.assertEqual(coach.coach_id, shown["coach_id"])
         self.assertEqual(2027 - coach.birth_year, shown["age"])
