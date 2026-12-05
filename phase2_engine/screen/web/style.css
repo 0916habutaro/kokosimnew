@@ -54,6 +54,7 @@ h2 { margin: 0; font-size: 18px; }
 .big { font-family: var(--num); font-size: 36px; font-weight: 700; }
 select, input[type=search], input[type=date] { height: 32px; background: #0b1117; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; font-size: 13px; }
 .tabs { display: flex; gap: 6px; }
+.head .csv-out { order: 1; margin-left: auto; }
 .tab { padding: 6px 12px; border-radius: 16px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
 .tab.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
 
