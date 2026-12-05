@@ -769,3 +769,9 @@ def load_and_validate_ability_configs(
         document.config_id: document
         for document in (catalog, scale, generation, intake, team)
     }
+
+
+def load_ability_growth_groups(config_dir: str | Path) -> dict[str, list[str]]:
+    """成長の種類ごとの能力IDを読み込む。"""
+    path = Path(config_dir) / "ability_growth_groups_v1.json"
+    return json.loads(path.read_text(encoding="utf-8"))["groups"]

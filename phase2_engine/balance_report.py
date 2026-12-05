@@ -101,6 +101,7 @@ import sys
 import tempfile
 import time
 
+from game_core.ability_config import load_ability_growth_groups
 from game_core.players import POSITIONS
 
 from . import balance_export
@@ -2041,7 +2042,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     shape_reports = {}
     distribution_reports = defaultdict(dict)
     group_path = ROOT / "config" / "abilities"
-    ability_groups = _load_json(group_path / "ability_growth_groups_v1.json")["groups"]
+    ability_groups = load_ability_growth_groups(group_path)
     bands = {row["grade"]: row["min"]
              for row in _load_json(group_path / "ability_scale_v1.json")["display_bands"]}
     starter_reports = {}
