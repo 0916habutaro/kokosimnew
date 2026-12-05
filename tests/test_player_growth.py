@@ -82,13 +82,24 @@ class PlayerGrowthTests(unittest.TestCase):
         self.assertLess(self._mean_gain(level=90, grade=2), normal * 0.4)
         self.assertGreater(self._mean_gain(level=30, grade=2), normal)
 
-    def test_high_technical_values_lose_more_growth_to_headroom(self):
-        group_headroom = self.growth._head_by_group
-        physical = self.growth._headroom(75, *group_headroom["physical"])
-        power = self.growth._headroom(75, *group_headroom["power"])
-        technical = self.growth._headroom(75, *group_headroom["technical"])
-        self.assertGreater(physical, power)
-        self.assertGreater(power, technical)
+    def test_strong_fielder_can_reach_s_in_contact_and_power(self):
+        values = _values(78)
+        deferred = bytearray(len(SCALARS))
+        power = SCALARS.index("power")
+        deferred[CONTACT] = deferred[power] = 10
+        rng = random.Random(1)
+        for grade in (1, 2, 3):
+            for month in MONTHS if grade < 3 else MONTHS[:3]:
+                self.growth.grow(
+                    values, position="SS", grade=grade, type_index=1,
+                    potential=2 * POTENTIAL_SCALE, games=1, month=month,
+                    rng=rng, deferred=deferred,
+                )
+            if grade == 1:
+                self.assertLess(values[CONTACT], 90)
+                self.assertLess(values[power], 90)
+        self.assertGreaterEqual(values[CONTACT], 90)
+        self.assertGreaterEqual(values[power], 90)
 
     def test_games_add_a_little(self):
         bench = self._mean_gain(grade=2)

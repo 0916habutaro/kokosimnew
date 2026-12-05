@@ -24,6 +24,7 @@ import traceback
 from game_core.match_simulator import MatchSimulator
 
 from .. import PLAYER_RESOLVER_CONTRACT, DataRepository, LiveGameService
+from .csv_export import csv_rows, safe_file_name, write_csv
 from .data import GameScreenData, load_screen_config
 
 
@@ -45,8 +46,11 @@ class ScreenApi:
     断る（進めている途中の状態を読まない）。
     """
 
-    def __init__(self, data: GameScreenData):
+    def __init__(self, data: GameScreenData, save_dialog=None):
         self._data = data
+        # 保存先を選ぶ画面（テストでは差し替える）。前に保存したフォルダを次も最初に開く
+        self._save_dialog = save_dialog or _pywebview_save_dialog
+        self._export_dir = ""
         self._state_lock = threading.Lock()
         self._advance_lock = threading.Lock()
         self._advancing = False
@@ -193,6 +197,31 @@ class ScreenApi:
     def progress(self) -> dict:
         return dict(self._progress)
 
+    def export_csv(self, file_name, sections) -> dict:
+        """画面の表（``csv_export.csv_rows``）を、選んだ場所に CSV で書く。
+
+        状態は読まないので鍵を取らない（保存先を選んでいる間もほかの画面は動く）。
+        選ぶのをやめたら ``{"cancelled": True}``。"""
+        def run() -> dict:
+            rows = csv_rows(sections)
+            if not rows:
+                return {"error": "書き出す表がありません"}
+            path = self._save_dialog(safe_file_name(file_name), self._export_dir)
+            if isinstance(path, (list, tuple)):
+                path = path[0] if path else ""
+            if not path:
+                return {"cancelled": True}
+            path = Path(path)
+            if path.suffix.lower() != ".csv":
+                path = path.with_name(path.name + ".csv")
+            try:
+                write_csv(path, rows)
+            except OSError as exc:
+                return {"error": f"書き出せませんでした（{exc.strerror or exc}）"}
+            self._export_dir = str(path.parent)
+            return {"path": str(path), "row_count": len(rows)}
+        return self._call(run)
+
     def _read(self, function, *args) -> dict:
         if self._advancing:
             return {"error": BUSY, "busy": True}
@@ -265,6 +294,18 @@ class ScreenApi:
         except Exception as exc:  # 画面には短い説明だけ返し、詳細はコンソールへ
             traceback.print_exc()
             return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _pywebview_save_dialog(file_name: str, directory: str):
+    import webview  # pywebview（requirements.txt）
+
+    window = webview.windows[0] if webview.windows else None
+    if window is None:
+        raise ValueError("保存先を選ぶ画面を開けません")
+    return window.create_file_dialog(
+        webview.SAVE_DIALOG, directory=directory, save_filename=file_name,
+        file_types=("CSV ファイル (*.csv)",),
+    )
 
 
 def open_session(service: LiveGameService, slot: str, seed: int, title: str):

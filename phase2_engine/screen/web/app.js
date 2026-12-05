@@ -429,9 +429,12 @@ function pickFromMap(opts = {}) {
 
 // ---- 記録 ----
 
+const RECORDS_TABS = [["year", "年度別記録"], ["best8", "大会別ベスト8"], ["entrants", "複数年度の出場校"], ["players", "個人の記録"], ["rankings", "ランキング"]];
+
 function recordsTabs() {
-  return `<div class="tabs">${[["year", "年度別記録"], ["best8", "大会別ベスト8"], ["entrants", "複数年度の出場校"], ["players", "個人の記録"], ["rankings", "ランキング"]].map(([key, label]) =>
-    `<button class="tab ${state.recordsTab === key ? "on" : ""}" data-records-tab="${key}">${label}</button>`).join("")}</div>`;
+  return `<div class="tabs">${RECORDS_TABS.map(([key, label]) =>
+    `<button class="tab ${state.recordsTab === key ? "on" : ""}" data-records-tab="${key}">${label}</button>`).join("")}</div>
+    <button class="btn small csv-out" type="button" data-records-csv>CSVに出力</button>`;
 }
 
 function bindRecordsTabs(content) {
@@ -439,6 +442,50 @@ function bindRecordsTabs(content) {
     state.recordsTab = button.dataset.recordsTab;
     renderPage();
   }));
+  content.querySelectorAll("[data-records-csv]").forEach((button) => button.addEventListener("click", () => exportRecordsCsv(content)));
+}
+
+// ---- 記録：CSVに出力 ----
+// いま見えている表をそのまま文字にして渡し、Python 側（ScreenApi.export_csv）が保存先を聞いて書く。
+// 絞り込み・並べ方は画面のまま。地図・札の色は文字だけになる
+
+async function exportRecordsCsv(content) {
+  const sections = recordsCsvSections(content);
+  if (!sections.length) return showToast("書き出す表がありません", true);
+  const tab = (RECORDS_TABS.find(([key]) => key === state.recordsTab) || [])[1] || "";
+  const caption = content.querySelector(".record-caption h3")?.textContent.trim()
+    || (state.recordsTab === "year" && state.recordsYear ? `${state.recordsYear}年度` : "");
+  const name = ["記録", tab, caption, state.header?.date || ""].filter(Boolean).join("_");
+  const result = await call("export_csv", name, sections);
+  if (result && result.path) showToast(`CSVに出力しました：${result.path}`);
+}
+
+// 表ごとに { title: 枠の見出し, rows: [[マスの文字, ...], ...] }
+function recordsCsvSections(content) {
+  return [...content.querySelectorAll(".scroll table")].map((table) => {
+    const head = table.closest(".panel")?.querySelector("h3") || content.querySelector(".record-caption h3");
+    const rows = [...table.rows].map((tr) => [...tr.cells].map(csvCellText));
+    return { title: head ? csvParts(head) : "", rows };
+  }).filter((section) => section.rows.length);
+}
+
+// 1マスの文字。1マスに複数校（ベスト8の枠・出場校）は「 / 」で区切り、校名・県名・札などは空白で区切る
+function csvCellText(cell) {
+  const items = cell.querySelectorAll(".b8-slot:not(.empty), .entrant");
+  return items.length ? [...items].map(csvParts).join(" / ") : csvParts(cell);
+}
+
+function csvParts(el) {
+  const parts = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.nodeValue.replace(/[▲▼]/g, "").trim();
+    if (text) parts.push(text);
+    // 年度別記録のように全角の空白だけで並べた学校は区切る
+    else if (node.nodeValue.includes("\u3000") && parts.length) parts.push("/");
+  }
+  while (parts[parts.length - 1] === "/") parts.pop();
+  return parts.join(" ");
 }
 
 // 成績の札。学校一覧の最高成績の札と同じ決まり（優勝は金、準優勝は銀、ベスト4は緑）
