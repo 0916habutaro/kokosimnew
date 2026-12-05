@@ -37,7 +37,7 @@ AGGREGATES = ("平均", "最小", "最大")
 CATEGORIES = (
     (("local", "blowout"), "大差"), (("blowout",), "大差"),
     (("local",), "§11"), (("koshien",), "§11"),
-    (("koshien_per_game",), "甲子園"), (("koshien_starters",), "甲子園"),
+    (("koshien_per_game",), "甲子園"), (("local_per_game",), "地方大会"), (("koshien_starters",), "甲子園"),
     (("koshien_bench",), "甲子園"), (("tactics_koshien",), "甲子園"),
     (("koshien_bench_hands",), "選手"), (("koshien_ace_hands",), "選手"),
     (("player_shape",), "選手"), (("starters_by_rank",), "評判"),
@@ -53,6 +53,7 @@ CATEGORIES = (
     (("tactics",), "作戦"), (("situations",), "作戦"),
     (("substitutions",), "采配"), (("lineup",), "采配"), (("lineup_changes",), "采配"),
     (("splits",), "打撃"), (("platoon_within",), "打撃"),
+    (("ability_distribution",), "選手"), (("first_year_koshien_bench_share",), "甲子園"),
     (("rosters",), "選手"), (("recruitment",), "選手"), (("sizes",), "部員"), (("reputation_top50",), "評判"),
     (("prefecture_reputation",), "評判"), (("intake_quality_z_mean",), "選手"),
     (("second_year_top8",), "評判"),
@@ -62,7 +63,7 @@ CATEGORIES = (
     (("spring_regionals",), "大会の方式"), (("autumn_regionals",), "大会の方式"),
 )
 
-CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園", "投手", "監督", "試合", "守備", "作戦",
+CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
                   "采配", "打撃", "選手", "部員", "評判", "連合", "大会の方式", "その他")
 
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
@@ -71,9 +72,9 @@ LABELS = {
     "called_share": "コールド", "shutout_share": "完封", "extra_share": "延長", "margin": "点差",
     "blowout": "大差", "teams": "出場校", "first_time": "初出場", "first_time_share": "初出場の割合",
     "repeat": "2年続けて出た学校", "prior10": "直前10年の出場回数",
-    "koshien_per_game": "夏の甲子園の1試合", "home_runs": "本塁打", "home_runs_total": "本塁打の総数",
+    "local_per_game": "夏の地方大会の試合成績", "koshien_per_game": "夏の甲子園の1試合", "home_runs": "本塁打", "home_runs_total": "本塁打の総数",
     "complete_games": "完投の数", "stolen_bases": "盗塁",
-    "sacrifice_bunts": "犠打", "errors": "失策", "strikeouts": "三振", "walks_hbp": "四死球",
+    "sacrifice_bunts": "犠打", "errors": "失策", "strikeouts": "三振", "walks_hbp": "四死球", "walks": "四球",
     "batting_average": "打率", "on_base": "出塁率",
     "koshien_starters": "甲子園の先発", "starters": "先発", "starts": "先発の数",
     "pitches_mean": "球数の平均", "complete_game_share": "完投",
@@ -96,6 +97,13 @@ LABELS = {
     "strength_prediction_comparison": "同じ選手・試合での評価の比較",
     "reference_accuracy": "比較元の的中率", "reference_correct": "比較元の的中",
     "equal_strength": "総合力が同点", "draws": "引分", "predicted": "予測対象", "correct": "的中",
+    "ability_distribution": "能力の分布", "a_share": "Aの割合",
+    "b_share": "B以上の割合", "s_share": "Sの割合",
+    "first_to_third_growth": "1年と3年の平均値の差",
+    "elite_private_a": "私立S・AのA持ち", "first_vs_second_share": "1年の人数／2年の人数",
+    "autumn_team": "秋の新チーム", "first_year_top_nine_share": "能力上位9人の1年の割合",
+    "first_year_best_share": "能力1位が1年の学校の割合",
+    "first_year_koshien_bench_share": "夏の甲子園のベンチ入りの1年の割合",
     "rosters": "名簿（7月1日）", "players": "選手", "third_year_pitchers": "3年の投手",
     "velocity_mean": "球速の平均", "velocity_max": "最速", "velocity_bands": "球速の帯",
     "s_count": "Sの人数", "by_grade": "学年ごと", "s_third_main": "3年の主な能力のS",
@@ -256,7 +264,7 @@ def unit(path) -> str:
         return "球"
     if leaf == "home_runs_total":
         return "本"
-    if parent in ("per_game", "koshien_per_game") and leaf != "games":
+    if parent in ("per_game", "local_per_game", "koshien_per_game") and leaf != "games":
         return "1試合あたり"
     if leaf in ("games", "starts", "complete_games", "team_games", "with_fielder_pitching") or parent in ("strength_prediction", "strength_prediction_comparison"):
         return "試合"

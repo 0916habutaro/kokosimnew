@@ -1,0 +1,14 @@
+{
+  "config_id": "ability_growth_groups_v1",
+  "revision": 1,
+  "description_ja": "身体は早い時期から発揮できる能力。パワーは体づくりで伸びるため独立させ、技術には練習で身につく技能をまとめる。",
+  "groups": {
+    "physical": ["speed", "arm_strength", "stamina", "velocity_kmh", "stuff"],
+    "power": ["power"],
+    "technical": [
+      "contact", "plate_discipline", "strikeout_resistance", "bunt", "baserunning", "stealing",
+      "fielding", "throwing", "catching", "game_calling", "control", "strikeout", "groundball",
+      "composure", "quick", "pitch_quality", "pitch_command"
+    ]
+  }
+}

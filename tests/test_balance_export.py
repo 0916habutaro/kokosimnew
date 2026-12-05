@@ -55,6 +55,13 @@ class MetricsCsvTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_compare_markdown_includes_summer_qualifiers(self):
+        before = {11: {"2026": {"local_per_game": {"batting_average": 0.28}}}}
+        after = {11: {"2026": {"local_per_game": {"batting_average": 0.29}}}}
+        markdown = export.compare_markdown(export.compare_rows(before, after))
+        self.assertIn("地方大会", markdown)
+        self.assertIn("0.29", markdown)
+
     def test_difference_is_after_minus_before_with_all_years_and_actual(self):
         before = {11: report(4.0, 0.3, 5), 12: report(5.0, 0.4, 7)}
         after = {11: report(4.5, 0.3, 8)}

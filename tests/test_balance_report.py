@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 
 from phase2_engine.balance_report import (
-    BalanceTally, PitcherUsage, average, format_report, second_year_top8, second_year_top8_by_rank,
+    BalanceTally, PitcherUsage, ability_distribution, average, format_report, second_year_top8, second_year_top8_by_rank,
     starting_positions,
 )
 
@@ -38,6 +38,35 @@ def match(year, cid, a, b, score_a, score_b, inning, *, complete=True, sb=0, dp=
                          dict(player_id=f"{b}-B1", school_id=b, plate_appearances=4, at_bats=4,
                               hits=1, home_runs=0, passed_balls=pb)],
     }
+
+
+class AbilityDistributionTests(unittest.TestCase):
+    def test_october_rates_and_csv_use_the_applicable_players_and_exclude_retirees_from_top_nine(self):
+        from phase2_engine.balance_export import metric_rows
+        from phase2_engine.balance_report import MAIN_BATTER, MAIN_PITCHER
+
+        def player(grade, position, **abilities):
+            defaults = dict.fromkeys(MAIN_BATTER + MAIN_PITCHER, 50)
+            return SimpleNamespace(**(defaults | abilities), academic_year=grade, primary_position=position,
+                                   velocity_kmh=130, pitch_repertoire=())
+
+        roster = [player(1, "SS", contact=90), player(2, "SS", contact=80),
+                  player(3, "SS", contact=100, power=100), player(2, "P", control=70)]
+        book = SimpleNamespace(schools=lambda year: ["FAKE-A"],
+                               roster=lambda year, school: SimpleNamespace(players=roster),
+                               base_ability=lambda member: member)
+        result = ability_distribution(book, 2029, lambda school: "私立", {"FAKE-A": "A"},
+                                      {"technical": ["contact", "control"]},
+                                      {"A": 80, "B": 70, "S": 90}, autumn=True)
+        self.assertEqual(0, result["players"]["fielder"]["1"]["a_share"])
+        self.assertEqual(1, result["players"]["fielder"]["1"]["b_share"])
+        self.assertEqual(1, result["abilities"]["contact"]["1"]["s_share"])
+        self.assertAlmostEqual(1 / 3, result["autumn_team"]["first_year_top_nine_share"])
+        self.assertEqual(0, result["elite_private_a"]["first_vs_second_share"])
+        rows = metric_rows({7: {2029: {"ability_distribution": {"10-01": result}}}})
+        metric = next(row for row in rows if row["指標"] == "ability_distribution.10-01.players.pitcher.2.b_share")
+        self.assertEqual("割合", metric["単位"])
+        self.assertEqual(1, float(metric["値"]))
 
 
 class PlayerShapeTests(unittest.TestCase):
@@ -110,6 +139,12 @@ class BalanceTallyTests(unittest.TestCase):
         self.assertEqual({"games": 2, "home_runs_total": 2, "home_runs": 1.0,
                           "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
                           "passed_balls": 0.5, "errors": 1.5, "errors_local": 1.5}, row["per_game"])
+        local = row["local_per_game"]
+        self.assertEqual(0.375, local["batting_average"])
+        self.assertEqual(1, local["home_runs"])
+        self.assertEqual(1, local["stolen_bases"])
+        self.assertEqual(1.5, local["errors"])
+        self.assertEqual(105.0, local["per_team_game"])
         # 球数：420球・105打者・87アウト（2試合。2試合目は救援が1人）
         self.assertEqual({"per_plate_appearance": 4.0, "per_team_game": 105.0, "per_nine_innings": 130.3},
                          row["pitch_counts"])
