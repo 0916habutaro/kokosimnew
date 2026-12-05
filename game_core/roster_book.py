@@ -153,8 +153,8 @@ class PlayerState:
 
     ``games`` はその月の公式戦の出場数（成長で使って0に戻す）、``season_games`` は
     その年度の出場数（怪我の起きやすさ）。``injuries`` は怪我の履歴（最後が今か直近）。
-    ``deferred`` は入学時の頭打ちで抑えた点（能力の並びは ``values`` の先頭と同じ。
-    抑えていない選手は空）。成長で少しずつ ``values`` に戻す。
+    ``deferred`` は入学時に保留した点の元の量（能力の並びは ``values`` の先頭と同じ）。
+    成長で少しずつ ``values`` に戻し終えた能力は0にする。
     ``form`` は調子（``form_v1`` の刻みの整数。画面に出さない）、``form_day`` はその値に
     なった試合の日（なければ None）。
     """
@@ -200,8 +200,9 @@ class PlayerState:
 
 def _pack_states(first_year: int, states: dict[tuple[int, int], PlayerState],
                  today: date | None = None) -> bytes:
-    """抑えた点（``deferred``）は残っている能力だけを (番号, 点) で入れ、その数を
-    左右の得意・不得意（0〜2）と同じ1バイトの上の位に入れる（セーブを大きくしない）。
+    """保留点（``deferred``）のある能力は、下位5ビットに能力の番号、上位3ビットに点数を入れる。
+    8点以上は上位3ビットを0にして、次の1バイトに点数を入れる。保留のある能力の数は
+    左右の得意・不得意（0〜2）と同じ1バイトに入れる。
 
     調子は、0でなければ同じ1バイトの最上位に印を付け、調子（+128）と、その値になった日が
     ``today`` の何日前か（符号付き。試合の日が名簿の今日より先でもよい）の2バイトを足す。``max_age_days``
@@ -228,8 +229,11 @@ def _pack_states(first_year: int, states: dict[tuple[int, int], PlayerState],
             out.extend(injury.days.to_bytes(2, "big"))
             out.append(injury.severity)
         out.extend(state.values)
-        for pair in held:
-            out.extend(pair)
+        for index, value in held:
+            if value <= 7:
+                out.append((value << 5) | index)
+            else:
+                out.extend((index, value))
     return bytes(out)
 
 
@@ -258,17 +262,24 @@ def _unpack_states(first_year: int, data: bytes,
                 data[offset + 4],
             ))
             offset += 5
+        values = bytearray(data[offset:offset + size])
+        offset += size
         deferred = bytearray()
         if held:
             deferred = bytearray(len(SCALARS))
-            for at in range(offset + size, offset + size + 2 * held, 2):
-                deferred[data[at]] = data[at + 1]
+            for _ in range(held):
+                encoded = data[offset]
+                offset += 1
+                points = encoded >> 5
+                if not points:
+                    points = data[offset]
+                    offset += 1
+                deferred[encoded & 31] = points
         states[(entry + first_year - 2, roster_no)] = PlayerState(
-            bytearray(data[offset:offset + size]), growth_type, potential, games,
+            values, growth_type, potential, games,
             season_games, injuries, velocity_potential, trait, deferred,
             form, form_day,
         )
-        offset += size + 2 * held
     return states
 
 

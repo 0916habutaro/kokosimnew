@@ -117,7 +117,8 @@ def snapshot_years(state) -> list[int]:
 def dump_runtime_state(state) -> bytes:
     stream = io.BytesIO()
     _Pickler(stream, _seasons(state)).dump(state)
-    return SNAPSHOT_FORMAT + zlib.compress(stream.getvalue(), 1)
+    # 入学時の保留点が増えた名簿を含め、セーブの容量を抑える。
+    return SNAPSHOT_FORMAT + zlib.compress(stream.getvalue(), 3)
 
 
 def load_runtime_state(data: bytes, plans: dict, *, engines=None):

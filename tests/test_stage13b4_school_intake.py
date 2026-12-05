@@ -226,11 +226,9 @@ class Stage13B4SchoolIntakeTests(unittest.TestCase):
             low_snapshot.velocity_kmh,
         )
 
-    def test_entry_cap_holds_back_only_the_top_and_keeps_the_amount(self):
-        # 入学時の頭打ちで抑えた点（intake_deferred）を足すと、頭打ちがないときの値に戻る
+    def test_entry_cap_holds_back_only_the_top_and_defers_part_by_group(self):
         without = SchoolAwarePlayerAbilityGenerator(CONFIG_DIR)
         without.params = {k: v for k, v in without.params.items() if k != "entry_soft_cap"}
-        knee = self.aware_generator.params["entry_soft_cap"]["scalar"]["knee"]
         held_any = False
         for player in make_roster(school_id="SCH_ENTRY_CAP"):
             base = self.base_generator.generate(player, 2026, 2026100701)
@@ -247,13 +245,16 @@ class Stage13B4SchoolIntakeTests(unittest.TestCase):
             held = dict(capped.intake_deferred)
             self.assertNotIn("velocity_kmh", held)
             self.assertEqual(full.velocity_kmh, capped.velocity_kmh)
-            self.assertEqual(full.pitch_repertoire, capped.pitch_repertoire)
             for name in ("contact", "power", "fielding", "control", "stuff", "catching"):
                 if getattr(full, name) is None:
                     continue
-                self.assertEqual(getattr(full, name), getattr(capped, name) + held.get(name, 0))
-                if getattr(full, name) <= knee:
-                    self.assertNotIn(name, held)
+                rule = self.aware_generator._entry_rule(name)
+                full_value, entry_value = getattr(full, name), getattr(capped, name)
+                self.assertLessEqual(entry_value, full_value)
+                self.assertEqual(round((full_value - entry_value) * rule.get("recover_fraction", 0)),
+                                 held.get(name, 0))
+                if full_value <= rule["knee"]:
+                    self.assertEqual(full_value, entry_value)
             held_any = held_any or bool(held)
         self.assertTrue(held_any)
 

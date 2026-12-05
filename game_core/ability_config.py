@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -769,3 +770,27 @@ def load_and_validate_ability_configs(
         document.config_id: document
         for document in (catalog, scale, generation, intake, team)
     }
+
+
+def load_ability_growth_groups(config_dir: str | Path) -> dict[str, list[str]]:
+    """全能力をちょうど1回ずつ分類した成長設定を読み込む。"""
+    from .abilities import BATTER_ABILITIES, CATCHER_ABILITIES, PITCHER_ABILITIES
+
+    path = Path(config_dir) / "ability_growth_groups_v1.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    groups = payload.get("groups") if isinstance(payload, dict) else None
+    if not isinstance(groups, dict) or set(groups) != {"physical", "power", "technical"}:
+        raise ValueError(f"{path}: groups must contain physical, power and technical")
+    for group, names in groups.items():
+        if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"{path}: groups.{group} must be a nonempty list of ability IDs")
+
+    expected = set(BATTER_ABILITIES + CATCHER_ABILITIES + PITCHER_ABILITIES)
+    expected.update(("pitch_quality", "pitch_command"))
+    counts = Counter(name for names in groups.values() for name in names)
+    missing = sorted(expected - counts.keys())
+    unknown = sorted(counts.keys() - expected)
+    duplicates = sorted(name for name, count in counts.items() if count > 1)
+    if missing or unknown or duplicates:
+        raise ValueError(f"{path}: missing={missing}, unknown={unknown}, duplicates={duplicates}")
+    return groups

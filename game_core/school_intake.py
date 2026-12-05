@@ -18,7 +18,7 @@ from .abilities import (
     PlayerAbilitySnapshot,
     validate_ability_snapshot,
 )
-from .ability_config import ConfigDocument, load_and_validate_ability_configs
+from .ability_config import ConfigDocument, load_ability_growth_groups, load_and_validate_ability_configs
 from .players import Player, PlayerRosterGenerator
 from .school_reputation import reputation_for
 
@@ -390,6 +390,10 @@ class SchoolAwarePlayerAbilityGenerator:
         self.base_generator = PlayerAbilityGenerator(self.config_dir)
         self.intake_model = SchoolIntakeModel(self.config_dir)
         self.params = self.intake_model.params
+        self.growth_group_of = {
+            name: group for group, names in load_ability_growth_groups(self.config_dir).items()
+            for name in names
+        }
         # セーブに入った名簿（game_core/roster_book.py）。つなぐと能力をつくらずに
         # 名簿に保存された現在の能力を使う
         self.source = None
@@ -404,12 +408,10 @@ class SchoolAwarePlayerAbilityGenerator:
             value, float(rule["knee"]), float(rule["cap"]), float(rule.get("rate", 1.0)),
         )
 
-    def _entry_cap(self, value: float) -> float:
-        """1年の4月の能力の上の方をさらに抑える（``entry_soft_cap``）。抑えた分は成長で取り戻す。"""
-        rule = (self.params.get("entry_soft_cap") or {}).get("scalar")
-        if not rule:
-            return value
-        return soft_cap(value, float(rule["knee"]), float(rule["cap"]), float(rule.get("rate", 1.0)))
+    def _entry_rule(self, ability_id: str) -> dict:
+        rules = self.params.get("entry_soft_cap", {})
+        group = self.growth_group_of[ability_id]
+        return rules.get("overrides", {}).get(ability_id, rules.get(group, {}))
 
     # ---- 素質 ----
 
@@ -633,11 +635,14 @@ class SchoolAwarePlayerAbilityGenerator:
                 raw = -soft_cap(-raw, -float(lower["knee"]), -float(lower["floor"]))
             capped = self._soft_cap(raw, scalar_kind if kind == "scalar" else kind)
             full = _clamp_round(capped, low, high)
-            if not defer:
+            rule = self._entry_rule(ability_id)
+            if not rule:
                 return full
-            entry = min(full, _clamp_round(self._entry_cap(capped), low, high))
-            if entry < full:
-                deferred[ability_id] = full - entry
+            limited = soft_cap(capped, float(rule["knee"]), float(rule["cap"]), float(rule.get("rate", 1.0)))
+            entry = min(full, _clamp_round(limited, low, high))
+            held = round((full - entry) * float(rule.get("recover_fraction", 0)))
+            if defer and held:
+                deferred[ability_id] = held
             return entry
 
         for ability_id in BATTER_ABILITIES:

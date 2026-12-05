@@ -52,8 +52,8 @@ class PlayerGrowthTests(unittest.TestCase):
             for grade in (1, 2, 3):
                 self._year(values, grade=grade, seed=seed * 3 + grade)
             total += values[CONTACT] - 50
-        # 3年間で14（上限に近づくほど小さくなるので少し下回る）
-        self.assertTrue(10.5 < total / runs < 14.5, total / runs)
+        configured = self.growth.totals[CONTACT]
+        self.assertTrue(configured * 0.75 < total / runs < configured, total / runs)
 
     def test_types_differ_by_grade(self):
         index = {name: i for i, name in enumerate(TYPES)}
@@ -64,6 +64,16 @@ class PlayerGrowthTests(unittest.TestCase):
         self.assertGreater(early1, late1 * 2)
         self.assertGreater(late3, early3 * 2)
 
+    def test_practice_timing_varies_by_group_without_changing_total_share(self):
+        normal = TYPES.index("normal")
+        for group in self.growth.shares.values():
+            self.assertAlmostEqual(1.0, sum(value for (index, _, _), value in group.items()
+                                            if index == normal))
+        physical = self.growth.shares["physical"]
+        technical = self.growth.shares["technical"]
+        self.assertEqual(physical[normal, 1, 4], physical[normal, 2, 4])
+        self.assertLess(technical[normal, 1, 4], technical[normal, 2, 4])
+
     def test_potential_and_headroom(self):
         normal = self._mean_gain(grade=2)
         high = self._mean_gain(grade=2, potential=2 * POTENTIAL_SCALE)
@@ -71,6 +81,25 @@ class PlayerGrowthTests(unittest.TestCase):
         # 上限に近いほど伸びにくい
         self.assertLess(self._mean_gain(level=90, grade=2), normal * 0.4)
         self.assertGreater(self._mean_gain(level=30, grade=2), normal)
+
+    def test_strong_fielder_can_reach_s_in_contact_and_power(self):
+        values = _values(78)
+        deferred = bytearray(len(SCALARS))
+        power = SCALARS.index("power")
+        deferred[CONTACT] = deferred[power] = 10
+        rng = random.Random(1)
+        for grade in (1, 2, 3):
+            for month in MONTHS if grade < 3 else MONTHS[:3]:
+                self.growth.grow(
+                    values, position="SS", grade=grade, type_index=1,
+                    potential=2 * POTENTIAL_SCALE, games=1, month=month,
+                    rng=rng, deferred=deferred,
+                )
+            if grade == 1:
+                self.assertLess(values[CONTACT], 90)
+                self.assertLess(values[power], 90)
+        self.assertGreaterEqual(values[CONTACT], 90)
+        self.assertGreaterEqual(values[power], 90)
 
     def test_games_add_a_little(self):
         bench = self._mean_gain(grade=2)
@@ -137,36 +166,31 @@ class PlayerGrowthTests(unittest.TestCase):
         self.assertGreaterEqual(summer_of_third_year(round(2.4 * POTENTIAL_SCALE)), 142)
         self.assertLessEqual(summer_of_third_year(round(0.2 * POTENTIAL_SCALE)), 129)
 
-    def test_held_back_points_return_by_the_third_year_may_without_speeding_growth(self):
-        months = int(self.growth.config["entry_deferral"]["months"])
-        self.assertEqual(26, months)  # 3年の5月の分（6月1日）まで
+    def test_held_back_points_return_evenly_only_in_the_group_window(self):
+        start, end = self.growth.deferral_windows[CONTACT]
+        self.assertGreaterEqual(start, 12)
+        self.assertEqual(start, self.growth.deferral_windows[SCALARS.index("speed")][0])
         values, held = _values(60), bytearray([0] * len(SCALARS))
-        held[CONTACT] = 30
+        held[CONTACT] = 7
         rng = random.Random(1)
-        elapsed = 0
         for grade in (1, 2, 3):
-            for month in MONTHS:
-                before = held[CONTACT]
-                # 潜在能力0（練習では伸びない）でも、抑えた点だけは戻る
+            for i, month in enumerate(MONTHS):
                 self.growth.grow(values, position="SS", grade=grade, type_index=1, potential=0,
                                  games=0, month=month, rng=rng, deferred=held)
-                elapsed += 1
-                if elapsed < months:
-                    self.assertGreater(before, held[CONTACT])
-                    self.assertGreater(held[CONTACT], 0)
+                completed = max(0, min(end - start, (grade - 1) * 12 + i + 1 - start))
+                self.assertEqual(60 + 7 * completed // (end - start), values[CONTACT])
         self.assertEqual(0, held[CONTACT])
-        self.assertEqual(90, values[CONTACT])
 
-        # 抑えた点のある選手は、同じ合計の値の選手と同じ速さで伸びる（速く伸びない）
+        # 抑えた点のある選手は、同じ合計の値の選手と同じ速さで伸びる。
         def gain(level, back):
             total = 0
             for seed in range(200):
                 values, held = _values(level), bytearray([0] * len(SCALARS))
                 held[CONTACT] = back
-                self.growth.grow(values, position="SS", grade=2, type_index=1,
+                self.growth.grow(values, position="SS", grade=1, type_index=1,
                                  potential=POTENTIAL_SCALE, games=0, month=8,
                                  rng=random.Random(seed), deferred=held)
-                total += values[CONTACT] - level - (back - held[CONTACT])
+                total += values[CONTACT] - level
             return total / 200
         self.assertAlmostEqual(gain(85, 0), gain(70, 15), delta=0.15)
 
