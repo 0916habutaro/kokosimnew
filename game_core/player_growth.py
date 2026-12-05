@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 import random
 
+from .ability_config import load_ability_growth_groups
 from .abilities import BATTER_ABILITIES, CATCHER_ABILITIES, FIELD_POSITIONS, PITCHER_ABILITIES
 
 
@@ -33,21 +34,29 @@ POTENTIAL_SCALE = 80  # 潜在能力は ×80 して1バイトで持つ
 class PlayerGrowth:
     def __init__(self, root: str | Path = ROOT):
         self.config = json.loads((Path(root) / CONFIG_PATH).read_text(encoding="utf-8"))
+        groups = load_ability_growth_groups(Path(root) / "config" / "abilities")
+        group_of = {name: group for group, names in groups.items() for name in names}
         totals = self.config["abilities"]
-        default = float(totals["default"])
-        self.totals = [float(totals.get(name, default)) for name in SCALARS]
-        self.default_total = default
-        self.pitch_totals = (float(totals["pitch_quality"]), float(totals["pitch_command"]))
+        growth = {name: float(totals[group]) for name, group in group_of.items()}
+        growth.update({name: float(total) for name, total in totals["overrides"].items()})
+        self.totals = [growth[name] for name in SCALARS]
+        self.game_reference_total = float(self.config["games"]["reference_total"])
+        self.pitch_totals = (growth["pitch_quality"], growth["pitch_command"])
+        deferral = self.config["entry_deferral"]
+        windows = {}
+        for group in groups.keys() & deferral.keys():
+            rule = deferral[group]
+            start, end = int(rule["start_month"]), int(rule["end_month"])
+            if not 0 <= start < end <= 36:
+                raise ValueError(f"entry_deferral.{group}: 0 <= start_month < end_month <= 36")
+            windows[group] = (start, end)
+        self.deferral_windows = [windows.get(group_of[name]) for name in SCALARS]
         months = {int(k): float(v) for k, v in self.config["months"].items() if k.isdigit()}
-        year_weight = sum(months.values())
-        # (型, 学年, 月) → 3年間の伸びのうちその月の割合
-        self.share: dict[tuple[int, int, int], float] = {}
-        for index, name in enumerate(TYPES):
-            grades = self.config["types"][name]["grades"]
-            total = year_weight * sum(grades)
-            for grade, weight in enumerate(grades, start=1):
-                for month, month_weight in months.items():
-                    self.share[(index, grade, month)] = month_weight * weight / total
+        weights = self.config.get("practice_grade_weights", {})
+        self.practice_groups = [group_of[name] for name in SCALARS]
+        self.pitch_groups = (group_of["pitch_quality"], group_of["pitch_command"])
+        self.shares = {group: self._practice_shares(months, weights.get(group, (1.0, 1.0, 1.0)))
+                       for group in groups}
         self.type_shares = [float(self.config["types"][name]["share"]) for name in TYPES]
         head = self.config["headroom"]
         self._head = (float(head["cap"]), float(head["pivot"]))
@@ -57,6 +66,19 @@ class PlayerGrowth:
         self.batter_indexes = range(len(BATTER_ABILITIES))
         self.catcher_indexes = range(len(BATTER_ABILITIES), len(BATTER_ABILITIES) + len(CATCHER_ABILITIES))
         self.pitcher_indexes = range(len(BATTER_ABILITIES) + len(CATCHER_ABILITIES), len(SCALARS))
+
+    def _practice_shares(self, months, grade_weights) -> dict[tuple[int, int, int], float]:
+        """型・学年・月から、能力の種類ごとの3年間の伸びに占める割合を返す。"""
+        weight_per_year = sum(months.values())
+        shares = {}
+        for index, name in enumerate(TYPES):
+            grades = [weight * factor for weight, factor in
+                      zip(self.config["types"][name]["grades"], grade_weights, strict=True)]
+            total = weight_per_year * sum(grades)
+            for grade, weight in enumerate(grades, start=1):
+                for month, month_weight in months.items():
+                    shares[index, grade, month] = month_weight * weight / total
+        return shares
 
     # ---- 入学のとき ----
 
@@ -122,14 +144,12 @@ class PlayerGrowth:
         """1か月分伸ばす。練習分だけ倍率を掛け、試合経験と端数抽選は従来どおり。
         球速は潜在能力の代わりに球速の伸びしろ（``velocity_potential``）を使う。
         ``deferred``（入学時の頭打ちで抑えた点）は、潜在能力・上限の近さによらず
-        ``entry_deferral.months`` か月で残りを均等に戻す（乱数は使わない）。"""
-        if deferred:
-            self._return_deferred(values, deferred, grade=grade, month=month)
-        base_share = self.share.get((type_index, grade, month), 0.0)
-        share = base_share * potential / POTENTIAL_SCALE
-        velocity_share = base_share * (
-            potential if velocity_potential is None else velocity_potential
-        ) / POTENTIAL_SCALE
+        種類ごとに設定した期間で均等に戻す（乱数は使わない）。"""
+        remaining = self._return_deferred(values, deferred, grade=grade, month=month) if deferred else {}
+        timing = (type_index, grade, month)
+        shares = {group: shares.get(timing, 0.0) for group, shares in self.shares.items()}
+        potential_factor = potential / POTENTIAL_SCALE
+        velocity_factor = (potential if velocity_potential is None else velocity_potential) / POTENTIAL_SCALE
         per_game = self.config["games"]
         batter_games = games * float(per_game["batter"])
         pitcher_games = games * float(per_game["pitcher"]) if position == "P" else 0.0
@@ -148,37 +168,51 @@ class PlayerGrowth:
                 high = int(self._velocity_head[0])
             else:
                 # まだ戻していない点も足した値で上限の近さを見る（抑えた選手が速く伸びないように）
-                held = deferred[index] if deferred and index < len(deferred) else 0
+                held = remaining.get(index, 0)
                 head = self._headroom(value + held, cap, pivot)
                 high = int(cap)
             games_gain = pitcher_games if index in self.pitcher_indexes else batter_games
             # 試合の分も能力ごとの伸びの大きさに合わせる（球速は3年間の伸びが小さい）
-            games_gain *= self.totals[index] / self.default_total
+            games_gain *= self.totals[index] / self.game_reference_total
             if index == self.velocity_index and velocity_potential is not None:
                 # 球速は試合の分も球速の伸びしろに比例する（伸びしろのない投手は伸びない）
                 games_gain *= velocity_potential / POTENTIAL_SCALE
-            index_share = velocity_share if index == self.velocity_index else share
-            practice_gain = self.totals[index] * index_share * practice_multiplier
+            factor = velocity_factor if index == self.velocity_index else potential_factor
+            practice_share = shares[self.practice_groups[index]] * factor
+            practice_gain = self.totals[index] * practice_share * practice_multiplier
             self._add(values, index, (practice_gain + games_gain) * head, rng, high)
         if position == "P":
             for offset in range(PITCH_OFFSET, len(values), 4):
-                for field, total in ((1, self.pitch_totals[0]), (2, self.pitch_totals[1])):
+                for field, (total, group) in enumerate(zip(self.pitch_totals, self.pitch_groups), start=1):
                     head = self._headroom(values[offset + field], cap, pivot)
-                    practice_gain = total * share * practice_multiplier
-                    self._add(values, offset + field, (practice_gain + pitcher_games) * head, rng, int(cap))
+                    practice_gain = total * shares[group] * potential_factor * practice_multiplier
+                    games_gain = pitcher_games * total / self.game_reference_total
+                    self._add(values, offset + field, (practice_gain + games_gain) * head, rng, int(cap))
 
-    def _return_deferred(self, values: bytearray, deferred: bytearray, *, grade: int, month: int) -> None:
-        """入学（1年の4月の分が0か月目）から ``months`` か月目までに、抑えた点を全部戻す。"""
+    def _return_deferred(self, values: bytearray, deferred: bytearray, *,
+                         grade: int, month: int) -> dict[int, int]:
+        """保留した元の点数から、その月に戻す点数と翌月以降に残す点数を求める。"""
         elapsed = (grade - 1) * 12 + (month - 4) % 12
-        left = int(self.config["entry_deferral"]["months"]) - elapsed
+        remaining = {}
         cap = int(self._head[0])
         for index, held in enumerate(deferred):
             if not held:
                 continue
-            give = held if left <= 1 else -(-held // left)
-            deferred[index] = held - give
-            if values[index]:
-                values[index] = min(cap, values[index] + give)
+            window = self.deferral_windows[index]
+            if window is None:
+                continue
+            start, end = window
+            duration = end - start
+            completed = min(duration, max(0, elapsed - start + 1))
+            returned = held * completed // duration
+            if completed:
+                previous = held * (completed - 1) // duration
+                values[index] = min(cap, values[index] + returned - previous)
+            if returned < held:
+                remaining[index] = held - returned
+            else:
+                deferred[index] = 0
+        return remaining
 
     def bootstrap(
         self, values: bytearray, *, position: str, entry_year: int, first_year: int,

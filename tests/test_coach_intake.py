@@ -247,7 +247,7 @@ class CoachIntakeTests(unittest.TestCase):
         # 編集した能力は抑えた点を足さないので、同じ値に編集した2人は同じに伸びる
         self.assertEqual(grown_low[contact], grown_high[contact])
         self.assertEqual(grown_low[power], grown_high[power])
-        self.assertLess(high[3].state(a).deferred[eye], 4)  # 編集しない能力は今までどおり戻る
+        self.assertEqual(4, high[3].state(a).deferred[eye])  # 未編集の能力は2年目の返却開始まで保留する
         self.assertEqual(high[3].state(a).potential, low[3].state(b).potential)
         saved = pickle.loads(pickle.dumps(high[3]))
         saved.bind(high[0].team)
