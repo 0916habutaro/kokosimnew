@@ -60,6 +60,11 @@ class PlayerGrowth:
         self.type_shares = [float(self.config["types"][name]["share"]) for name in TYPES]
         head = self.config["headroom"]
         self._head = (float(head["cap"]), float(head["pivot"]))
+        group_headroom = head.get("groups", {})
+        self._head_by_group = {
+            group: (float(rule["cap"]), float(rule["pivot"])) if (rule := group_headroom.get(group)) else self._head
+            for group in groups
+        }
         self._velocity_head = (float(head["velocity_cap"]), float(head["velocity_pivot"]))
         self._head_range = (float(head["min"]), float(head["max"]))
         self.velocity_index = SCALARS.index("velocity_kmh")
@@ -153,7 +158,7 @@ class PlayerGrowth:
         per_game = self.config["games"]
         batter_games = games * float(per_game["batter"])
         pitcher_games = games * float(per_game["pitcher"]) if position == "P" else 0.0
-        cap, pivot = self._head
+        cap = int(self._head[0])
         indexes = list(self.batter_indexes)
         if position == "C":
             indexes.extend(self.catcher_indexes)
@@ -163,14 +168,15 @@ class PlayerGrowth:
             value = values[index]
             if not value:
                 continue
+            group = self.practice_groups[index]
             if index == self.velocity_index:
                 head = self._headroom(value, *self._velocity_head)
                 high = int(self._velocity_head[0])
             else:
                 # まだ戻していない点も足した値で上限の近さを見る（抑えた選手が速く伸びないように）
                 held = remaining.get(index, 0)
-                head = self._headroom(value + held, cap, pivot)
-                high = int(cap)
+                head = self._headroom(value + held, *self._head_by_group[group])
+                high = cap
             games_gain = pitcher_games if index in self.pitcher_indexes else batter_games
             # 試合の分も能力ごとの伸びの大きさに合わせる（球速は3年間の伸びが小さい）
             games_gain *= self.totals[index] / self.game_reference_total
@@ -178,16 +184,16 @@ class PlayerGrowth:
                 # 球速は試合の分も球速の伸びしろに比例する（伸びしろのない投手は伸びない）
                 games_gain *= velocity_potential / POTENTIAL_SCALE
             factor = velocity_factor if index == self.velocity_index else potential_factor
-            practice_share = shares[self.practice_groups[index]] * factor
+            practice_share = shares[group] * factor
             practice_gain = self.totals[index] * practice_share * practice_multiplier
             self._add(values, index, (practice_gain + games_gain) * head, rng, high)
         if position == "P":
             for offset in range(PITCH_OFFSET, len(values), 4):
                 for field, (total, group) in enumerate(zip(self.pitch_totals, self.pitch_groups), start=1):
-                    head = self._headroom(values[offset + field], cap, pivot)
+                    head = self._headroom(values[offset + field], *self._head_by_group[group])
                     practice_gain = total * shares[group] * potential_factor * practice_multiplier
                     games_gain = pitcher_games * total / self.game_reference_total
-                    self._add(values, offset + field, (practice_gain + games_gain) * head, rng, int(cap))
+                    self._add(values, offset + field, (practice_gain + games_gain) * head, rng, cap)
 
     def _return_deferred(self, values: bytearray, deferred: bytearray, *,
                          grade: int, month: int) -> dict[int, int]:

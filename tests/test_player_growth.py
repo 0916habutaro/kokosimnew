@@ -82,6 +82,14 @@ class PlayerGrowthTests(unittest.TestCase):
         self.assertLess(self._mean_gain(level=90, grade=2), normal * 0.4)
         self.assertGreater(self._mean_gain(level=30, grade=2), normal)
 
+    def test_high_technical_values_lose_more_growth_to_headroom(self):
+        group_headroom = self.growth._head_by_group
+        physical = self.growth._headroom(75, *group_headroom["physical"])
+        power = self.growth._headroom(75, *group_headroom["power"])
+        technical = self.growth._headroom(75, *group_headroom["technical"])
+        self.assertGreater(physical, power)
+        self.assertGreater(power, technical)
+
     def test_games_add_a_little(self):
         bench = self._mean_gain(grade=2)
         regular = self._mean_gain(grade=2, games=2)

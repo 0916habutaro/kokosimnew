@@ -1,6 +1,6 @@
 {
   "config_id": "player_growth_v1",
-  "revision": 6,
+  "revision": 7,
   "description_ja": "選手の成長（game_definition.md §3.1）。毎月の初めに前の月の分を伸ばす。1か月の伸び = 3年間の伸び（abilities）× 潜在能力 × その月の重み（months）× 成長の型の学年の重み（types）÷ 型ごとの3年間の重みの合計 × 上限に近いほど小さくなる係数（headroom）。公式戦に出ると少し足す（games）。端数は乱数で切り上げ・切り捨て（平均は変わらない）。",
   "abilities": {
     "description_ja": "潜在能力1.0・上限接近の減衰なしでの3年間の伸び。種類の割り当ては ability_growth_groups_v1。球速は従来の km/h の伸びを使う",
@@ -11,8 +11,8 @@
   },
   "practice_grade_weights": {
     "description_ja": "成長の型の学年の重みに掛ける、能力の種類ごとの倍率。3年間の合計は正規化する",
-    "power": [0.85, 1.25, 0.90],
-    "technical": [0.85, 1.25, 0.90]
+    "power": [0.81, 1.31, 0.88],
+    "technical": [0.81, 1.31, 0.88]
   },
   "months": {
     "description_ja": "月ごとの重み。夏休み（8月）と冬（12〜2月、試合のない期間）を大きめ、夏の大会の7月を小さめ",
@@ -93,6 +93,11 @@
     "pivot": 50,
     "velocity_cap": 165,
     "velocity_pivot": 130,
+    "groups": {
+      "description_ja": "技術とパワーの高い値では伸びを早めに減衰させる。cap は伸びの係数の基準で、能力値の上限は共通の cap を使う",
+      "technical": {"cap": 84, "pivot": 51},
+      "power": {"cap": 88, "pivot": 51}
+    },
     "min": 0.1,
     "max": 1.5
   },
