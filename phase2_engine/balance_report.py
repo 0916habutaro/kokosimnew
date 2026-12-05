@@ -2245,7 +2245,10 @@ def average(reports: list[dict]) -> dict:
             paired["accuracy"] = paired["correct"] / predicted if predicted else None
     powers = [r[POWER_KEY] for r in reports if r.get(POWER_KEY)]
     if powers:
-        out[POWER_KEY] = {**merge(powers), **merge_seeds(powers)}
+        out[POWER_KEY] = merge(powers)
+        pooled = merge_seeds(powers)
+        out[POWER_KEY].get("turnover", {}).update(pooled.pop("turnover", {}))
+        out[POWER_KEY].update(pooled)
     return out
 
 
