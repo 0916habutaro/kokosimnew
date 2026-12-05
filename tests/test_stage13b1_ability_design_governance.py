@@ -9,6 +9,7 @@ from pathlib import Path
 from game_core.ability_config import (
     canonical_config_sha256,
     load_and_validate_ability_configs,
+    load_ability_growth_groups,
     load_config,
     validate_ability_catalog,
     validate_ability_scale,
@@ -42,6 +43,25 @@ class Stage13B1AbilityDesignGovernanceTests(unittest.TestCase):
             },
             set(self.configs),
         )
+
+    def test_growth_groups_reject_missing_duplicate_and_unknown_abilities(self):
+        path = CONFIG_DIR / "ability_growth_groups_v1.json"
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / path.name
+            for ability, problem in (
+                (None, "missing="),
+                ("speed", "duplicates="),
+                ("unknown", "unknown="),
+            ):
+                with self.subTest(problem=problem):
+                    config = json.loads(path.read_text(encoding="utf-8"))
+                    contact = config["groups"]["technical"]
+                    contact.remove("contact")
+                    if ability is not None:
+                        contact.append(ability)
+                    fixture.write_text(json.dumps(config), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, problem + r"\['"):
+                        load_ability_growth_groups(directory)
 
     def test_catalog_contains_expected_core_abilities(self):
         ids = {
