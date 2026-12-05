@@ -205,7 +205,7 @@ class BalanceTally:
         self.starts = defaultdict(lambda: [0, 0, 0])  # 年度 → [先発数, 球数の合計, 完投]
         self.running = defaultdict(Counter)      # 年度 → 試合・盗塁・併殺・暴投・捕逸・球数・打者・アウト
         self.koshien = defaultdict(set)          # 年度 → 夏の甲子園に出た学校
-        self.koshien_play = defaultdict(Counter)  # 年度 → 夏の甲子園の試合の打撃・投手の合計
+        self.summer_play = defaultdict(Counter)  # (年度, 大会の種類) → 夏の試合の合計
         self.koshien_starts = defaultdict(lambda: [0, 0, 0])  # 年度 → 甲子園の [先発数, 球数, 完投]
         self.koshien_batters = defaultdict(lambda: defaultdict(Counter))  # 年度 → 選手 → 甲子園の成績
         self.koshien_pitchers = defaultdict(lambda: defaultdict(Counter))
@@ -284,16 +284,19 @@ class BalanceTally:
                 {k: int(b.get(k, 0)) for k in ("plate_appearances", "at_bats", "hits", "home_runs")})
             self.platoon[year][(b["school_id"], b["player_id"])].update(
                 {k: int(b.get(k, 0)) for k in ("vs_rhp_at_bats", "vs_rhp_hits", "vs_lhp_at_bats", "vs_lhp_hits")})
-        if kind == KOSHIEN:
-            play = self.koshien_play[year]
+        if kind in (LOCAL, KOSHIEN):
+            play = self.summer_play[year, kind]
             play["games"] += 1
+            play["errors"] += errors
+            play["pitches"] += sum(int(p.get("pitches", 0)) for p in pitchers)
+            for batter in batters:
+                for key in ("at_bats", "hits", "home_runs", "walks", "hit_by_pitch", "strikeouts",
+                            "stolen_bases", "sacrifice_bunts", "sacrifice_flies"):
+                    play[key] += int(batter.get(key, 0))
+        if kind == KOSHIEN:
             for b in batters:
-                for k in ("plate_appearances", "at_bats", "hits", "home_runs", "walks", "hit_by_pitch",
-                          "strikeouts", "stolen_bases", "sacrifice_bunts", "sacrifice_flies"):
-                    play[k] += int(b.get(k, 0))
                 self.koshien_batters[year][(b["school_id"], b["player_id"])].update(
                     {k: int(b.get(k, 0)) for k in ("plate_appearances", "at_bats", "hits", "home_runs")})
-            play["errors"] += sum(int(t.get("errors", 0)) for t in detail.get("team_stats") or ())
             for p in pitchers:
                 self.koshien_pitchers[year][(p["school_id"], p["player_id"])].update(
                     {k: int(p.get(k, 0)) for k in ("outs_recorded", "earned_runs")})
@@ -869,19 +872,10 @@ class BalanceTally:
                     "repeat": len(teams & self._previous_koshien(year)),
                     "prior10": {str(n): round(prior[n] / len(teams), 3) for n in range(4)},
                 }
-            play = self.koshien_play.get(year)
-            if play and play["games"]:
-                g = play["games"]
-                row["koshien_per_game"] = {
-                    "games": g,
-                    **{k: round(play[k] / g, 3) for k in ("home_runs", "stolen_bases", "sacrifice_bunts",
-                                                           "errors", "strikeouts")},
-                    "walks_hbp": round((play["walks"] + play["hit_by_pitch"]) / g, 3),
-                    "batting_average": round(play["hits"] / play["at_bats"], 3) if play["at_bats"] else None,
-                    "on_base": round((play["hits"] + play["walks"] + play["hit_by_pitch"])
-                                     / (play["at_bats"] + play["walks"] + play["hit_by_pitch"]
-                                        + play["sacrifice_flies"]), 3) if play["at_bats"] else None,
-                }
+            for kind, scope in ((LOCAL, "local_per_game"), (KOSHIEN, "koshien_per_game")):
+                if play := self.summer_play.get((year, kind)):
+                    row[scope] = _summer_play_metrics(play)
+            if "koshien_per_game" in row:
                 ks = self.koshien_starts[year]
                 if ks[0]:
                     row["koshien_starters"] = {"starts": ks[0], "pitches_mean": round(ks[1] / ks[0], 1),
@@ -962,6 +956,21 @@ class BalanceTally:
                     row[f"{segment}_regionals"] = by_year[year]
             out[year] = row
         return out
+
+
+def _summer_play_metrics(play) -> dict:
+    games = play["games"]
+    on_base_chances = play["at_bats"] + play["walks"] + play["hit_by_pitch"] + play["sacrifice_flies"]
+    return {
+        "games": games,
+        **{key: round(play[key] / games, 3) for key in
+           ("home_runs", "stolen_bases", "sacrifice_bunts", "errors", "strikeouts", "walks")},
+        "walks_hbp": round((play["walks"] + play["hit_by_pitch"]) / games, 3),
+        "batting_average": round(play["hits"] / play["at_bats"], 3) if play["at_bats"] else None,
+        "on_base": round((play["hits"] + play["walks"] + play["hit_by_pitch"]) / on_base_chances, 3)
+        if play["at_bats"] else None,
+        "per_team_game": round(play["pitches"] / (2 * games), 1),
+    }
 
 
 def _game_metrics(games) -> dict:

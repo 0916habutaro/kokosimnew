@@ -139,6 +139,12 @@ class BalanceTallyTests(unittest.TestCase):
         self.assertEqual({"games": 2, "home_runs_total": 2, "home_runs": 1.0,
                           "stolen_bases": 1.0, "double_plays": 0.5, "wild_pitches": 1.0,
                           "passed_balls": 0.5, "errors": 1.5, "errors_local": 1.5}, row["per_game"])
+        local = row["local_per_game"]
+        self.assertEqual(0.375, local["batting_average"])
+        self.assertEqual(1, local["home_runs"])
+        self.assertEqual(1, local["stolen_bases"])
+        self.assertEqual(1.5, local["errors"])
+        self.assertEqual(105.0, local["per_team_game"])
         # 球数：420球・105打者・87アウト（2試合。2試合目は救援が1人）
         self.assertEqual({"per_plate_appearance": 4.0, "per_team_game": 105.0, "per_nine_innings": 130.3},
                          row["pitch_counts"])
