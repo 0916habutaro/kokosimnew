@@ -205,7 +205,7 @@ class BalanceTally:
         self.starts = defaultdict(lambda: [0, 0, 0])  # 年度 → [先発数, 球数の合計, 完投]
         self.running = defaultdict(Counter)      # 年度 → 試合・盗塁・併殺・暴投・捕逸・球数・打者・アウト
         self.koshien = defaultdict(set)          # 年度 → 夏の甲子園に出た学校
-        self.koshien_play = defaultdict(Counter)  # 年度 → 夏の甲子園の試合の打撃・投手の合計
+        self.summer_play = defaultdict(Counter)  # (年度, 大会の種類) → 夏の試合の合計
         self.koshien_starts = defaultdict(lambda: [0, 0, 0])  # 年度 → 甲子園の [先発数, 球数, 完投]
         self.koshien_batters = defaultdict(lambda: defaultdict(Counter))  # 年度 → 選手 → 甲子園の成績
         self.koshien_pitchers = defaultdict(lambda: defaultdict(Counter))
@@ -284,16 +284,19 @@ class BalanceTally:
                 {k: int(b.get(k, 0)) for k in ("plate_appearances", "at_bats", "hits", "home_runs")})
             self.platoon[year][(b["school_id"], b["player_id"])].update(
                 {k: int(b.get(k, 0)) for k in ("vs_rhp_at_bats", "vs_rhp_hits", "vs_lhp_at_bats", "vs_lhp_hits")})
-        if kind == KOSHIEN:
-            play = self.koshien_play[year]
+        if kind in (LOCAL, KOSHIEN):
+            play = self.summer_play[year, kind]
             play["games"] += 1
+            play["errors"] += errors
+            play["pitches"] += sum(int(p.get("pitches", 0)) for p in pitchers)
+            for batter in batters:
+                for key in ("at_bats", "hits", "home_runs", "walks", "hit_by_pitch", "strikeouts",
+                            "stolen_bases", "sacrifice_bunts", "sacrifice_flies"):
+                    play[key] += int(batter.get(key, 0))
+        if kind == KOSHIEN:
             for b in batters:
-                for k in ("plate_appearances", "at_bats", "hits", "home_runs", "walks", "hit_by_pitch",
-                          "strikeouts", "stolen_bases", "sacrifice_bunts", "sacrifice_flies"):
-                    play[k] += int(b.get(k, 0))
                 self.koshien_batters[year][(b["school_id"], b["player_id"])].update(
                     {k: int(b.get(k, 0)) for k in ("plate_appearances", "at_bats", "hits", "home_runs")})
-            play["errors"] += sum(int(t.get("errors", 0)) for t in detail.get("team_stats") or ())
             for p in pitchers:
                 self.koshien_pitchers[year][(p["school_id"], p["player_id"])].update(
                     {k: int(p.get(k, 0)) for k in ("outs_recorded", "earned_runs")})
@@ -869,19 +872,10 @@ class BalanceTally:
                     "repeat": len(teams & self._previous_koshien(year)),
                     "prior10": {str(n): round(prior[n] / len(teams), 3) for n in range(4)},
                 }
-            play = self.koshien_play.get(year)
-            if play and play["games"]:
-                g = play["games"]
-                row["koshien_per_game"] = {
-                    "games": g,
-                    **{k: round(play[k] / g, 3) for k in ("home_runs", "stolen_bases", "sacrifice_bunts",
-                                                           "errors", "strikeouts")},
-                    "walks_hbp": round((play["walks"] + play["hit_by_pitch"]) / g, 3),
-                    "batting_average": round(play["hits"] / play["at_bats"], 3) if play["at_bats"] else None,
-                    "on_base": round((play["hits"] + play["walks"] + play["hit_by_pitch"])
-                                     / (play["at_bats"] + play["walks"] + play["hit_by_pitch"]
-                                        + play["sacrifice_flies"]), 3) if play["at_bats"] else None,
-                }
+            for kind, scope in ((LOCAL, "local_per_game"), (KOSHIEN, "koshien_per_game")):
+                if play := self.summer_play.get((year, kind)):
+                    row[scope] = _summer_play_metrics(play)
+            if "koshien_per_game" in row:
                 ks = self.koshien_starts[year]
                 if ks[0]:
                     row["koshien_starters"] = {"starts": ks[0], "pitches_mean": round(ks[1] / ks[0], 1),
@@ -962,6 +956,21 @@ class BalanceTally:
                     row[f"{segment}_regionals"] = by_year[year]
             out[year] = row
         return out
+
+
+def _summer_play_metrics(play) -> dict:
+    games = play["games"]
+    on_base_chances = play["at_bats"] + play["walks"] + play["hit_by_pitch"] + play["sacrifice_flies"]
+    return {
+        "games": games,
+        **{key: round(play[key] / games, 3) for key in
+           ("home_runs", "stolen_bases", "sacrifice_bunts", "errors", "strikeouts", "walks")},
+        "walks_hbp": round((play["walks"] + play["hit_by_pitch"]) / games, 3),
+        "batting_average": round(play["hits"] / play["at_bats"], 3) if play["at_bats"] else None,
+        "on_base": round((play["hits"] + play["walks"] + play["hit_by_pitch"]) / on_base_chances, 3)
+        if play["at_bats"] else None,
+        "per_team_game": round(play["pitches"] / (2 * games), 1),
+    }
 
 
 def _game_metrics(games) -> dict:
@@ -1165,6 +1174,87 @@ def roster_rows(book, year: int):
             values = book.state(player).values
             yield (player.academic_year, player.primary_position == "P",
                    {name: values[i] for i, name in enumerate(SCALARS)})
+
+
+def ability_distribution(book, year, group_of, ranks, groups, bands, *, autumn=False) -> dict:
+    """入学年度が異なる学年の基礎能力を同じ日に比較する。球速はランク集計から除く。"""
+    from game_core.roster_size import bench_score, roster_size_model
+
+    abilities = defaultdict(Counter)
+    players = defaultdict(Counter)
+    top_nine = Counter()
+    best = Counter()
+    private_a = Counter()
+    bench = {**roster_size_model().config["bench"], "grade_bonus": 0}
+    for school in book.schools(year):
+        scores = []
+        elite = group_of(school) == "私立" and ranks.get(school) in ("S", "A")
+        for player in book.roster(year, school).players:
+            snapshot = book.base_ability(player)
+            grade = player.academic_year
+            pitcher = player.primary_position == "P"
+            main = MAIN_PITCHER if pitcher else MAIN_BATTER
+            values_main = [getattr(snapshot, name) for name in main]
+            has_a = any(bands["A"] <= value < bands["S"] for value in values_main)
+            has_b = max(values_main) >= bands["B"]
+            for age in ("all", str(grade)):
+                count = players[(age, "pitcher" if pitcher else "fielder")]
+                count["players"] += 1
+                count["a"] += has_a
+                count["b"] += has_b
+            if elite and grade in (1, 2):
+                private_a[grade] += has_a
+            if autumn and grade in (1, 2):
+                scores.append((bench_score(snapshot, {"bench": bench}), grade))
+            for names in groups.values():
+                for name in names:
+                    if name in ("pitch_quality", "pitch_command"):
+                        field = name.removeprefix("pitch_")
+                        values = (getattr(pitch, field) for pitch in snapshot.pitch_repertoire)
+                    else:
+                        values = (getattr(snapshot, name),)
+                    for value in values:
+                        if value is None:
+                            continue
+                        for age in ("all", str(grade)):
+                            count = abilities[(age, name)]
+                            count["samples"] += 1
+                            count["total"] += value
+                            if name != "velocity_kmh":
+                                count["a"] += bands["A"] <= value < bands["S"]
+                                count["b"] += value >= bands["B"]
+                                count["s"] += value >= bands["S"]
+        if scores:
+            # 能力が同点なら上級生を先に数える。
+            best[max(scores)[1]] += 1
+            top_nine.update(grade for _, grade in sorted(scores, reverse=True)[:9])
+
+    out = {"abilities": {}, "players": {}, "first_to_third_growth": {}}
+    means = {}
+    for (age, name), count in abilities.items():
+        samples = count["samples"]
+        means[age, name] = count["total"] / samples
+        row = {"samples": samples, "mean": means[age, name]}
+        if name != "velocity_kmh":
+            row.update({f"{key}_share": count[key] / samples for key in ("a", "b", "s")})
+        out["abilities"].setdefault(name, {})[age] = row
+    for group, names in groups.items():
+        # km/h は能力値の増分と単位が異なるため、種類別の点数の平均から除く。
+        gains = [means["3", name] - means["1", name] for name in names
+                 if name != "velocity_kmh" and ("3", name) in means and ("1", name) in means]
+        if gains:
+            out["first_to_third_growth"][group] = statistics.mean(gains)
+    for (age, role), count in players.items():
+        total = count["players"]
+        out["players"].setdefault(role, {})[age] = {
+            "players": total, "a_share": count["a"] / total, "b_share": count["b"] / total,
+        }
+    out["elite_private_a"] = {"1": private_a[1], "2": private_a[2],
+                             "first_vs_second_share": private_a[1] / private_a[2] if private_a[2] else None}
+    if autumn and best:
+        out["autumn_team"] = {"first_year_top_nine_share": top_nine[1] / top_nine.total(),
+                              "first_year_best_share": best[1] / best.total()}
+    return out
 
 
 def third_year_shapes(batters_by_school, pitchers_by_school, pitcher_types) -> dict:
@@ -1949,6 +2039,11 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     reputation_reports = {}
     second_year_reports = {}
     shape_reports = {}
+    distribution_reports = defaultdict(dict)
+    group_path = ROOT / "config" / "abilities"
+    ability_groups = _load_json(group_path / "ability_growth_groups_v1.json")["groups"]
+    bands = {row["grade"]: row["min"]
+             for row in _load_json(group_path / "ability_scale_v1.json")["display_bands"]}
     starter_reports = {}
     intake_quality = {}
     coach_reputation_means = {}
@@ -2030,6 +2125,11 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                     for entry in getattr(season, "history", None) or ():
                         if entry.get("action") == "select_invitational":
                             power.add_century(season_year + 1, entry.get("selection_basis"))
+            if (today.month, today.day) in ((7, 1), (10, 1)):
+                distribution_reports[today.year][today.strftime("%m-%d")] = ability_distribution(
+                    state.rosters, today.year, group_of, rank_map(state.reputation), ability_groups,
+                    bands, autumn=today.month == 10,
+                )
             if (today.month, today.day) == (7, 1):
                 tally.add_rosters(today.year, roster_rows(state.rosters, today.year))
                 shape_reports[today.year] = roster_shapes(state.rosters, today.year)
@@ -2084,6 +2184,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
         report[year]["second_year_top8"] = second_year_reports[year]
+    for year, snapshots in distribution_reports.items():
+        report.setdefault(year, {})["ability_distribution"] = snapshots
+    for year, bench_grades in tally.koshien_bench.items():
+        report[year]["first_year_koshien_bench_share"] = bench_grades["1"] / sum(bench_grades.values())
     for year, shape in shape_reports.items():
         report.setdefault(year, {})["player_shape"] = shape
     for year, starters in starter_reports.items():
