@@ -1,0 +1,899 @@
+"""AI分析用のデータを書き出す（記録をChatGPT・Claudeなどに読ませて展望・考察を書かせる）。
+
+画面の「CSVに出力」（``screen/csv_export.py``）は見えている表をそのまま出す。こちらはAIが読む前提の形で、
+範囲（大会・学校・歴史）ごとに1つのフォルダへ、README.md と CSV を書く。
+
+- 1マスに1項目。結び付けの列は ``school_id``・``player_id``・``coach_id``・``competition_id``・
+  ``match_id``・``year``（年度）。名前の列も並べる
+- 文字コードは UTF-8（BOM付き。Excel でもそのまま開ける）。空欄は空文字
+- 行のない表はファイルを作らない。README に出したファイルと各列の意味を書く
+- 値は画面の読み取り（``screen/data.py`` の ``GameScreenData``）から取り、同じ計算を作り直さない。
+  能力の項目と段階は画面と同じ定義（``screen/player_views.py``・``config/abilities/ability_scale_v1.json``・
+  ``config/screen/screen_v1.json``）
+
+今は大会の範囲だけ。学校戦力・選手能力は今の年度の大会のときだけ、書き出した時点の値を出す
+（大会開始時の値の保存はまだない）。
+"""
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+
+from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
+from .screen.data import BASIS_LABELS
+from .screen.koshien_records import actual_history
+from .screen.player_views import (
+    ABILITY_NAMES,
+    BATTER_LABELS,
+    CATCHER_LABELS,
+    PITCHER_LABELS,
+    ability_rows,
+    snapshot_values,
+)
+
+ENCODING = "utf-8-sig"
+FOLDER_PREFIX = "AI分析"
+README_NAME = "README.md"
+# ファイル名・フォルダ名に使えない文字（Windows）
+_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+HANDS = {"R": "右", "L": "左", "S": "両"}
+LEVEL_RANK = {"local": 1, "regional": 2, "national": 3}
+LEVEL_NAMES = {"local": "都道府県", "regional": "地区", "national": "全国"}
+# 予選の大会を探すときの季節（選抜は前の秋の成績で選ぶ）
+FEEDER_SEGMENT = {"national_invitational": "autumn"}
+# 学校の能力（画面の学校一覧の列と同じ並び・名前）
+SCHOOL_ABILITIES = (("batting", "打撃"), ("pitching", "投手"), ("defense", "守備"), ("running", "走力"))
+# 選手の能力の列の並び（画面の選手の画面と同じ名前。投手の能力 → 野手 → 捕手）
+ABILITY_ORDER = tuple(key for key, _ in PITCHER_LABELS + BATTER_LABELS + CATCHER_LABELS)
+
+
+# ---- 表とフォルダ ----
+
+
+@dataclass
+class Table:
+    """1つの CSV。``columns`` は (列名, 説明)。"""
+
+    name: str
+    unit: str
+    columns: list[tuple[str, str]]
+    rows: list[dict] = field(default_factory=list)
+    note: str = ""
+
+    @property
+    def file_name(self) -> str:
+        return f"{self.name}.csv"
+
+
+def safe_name(text) -> str:
+    return _UNSAFE.sub("", " ".join(str(text or "").split())).strip(" .")
+
+
+def folder_name(scope_name: str, day: str) -> str:
+    return "_".join(part for part in (FOLDER_PREFIX, safe_name(scope_name), safe_name(day)) if part)
+
+
+def write_tables(path: Path, table: Table) -> None:
+    names = [name for name, _ in table.columns]
+    with path.open("w", encoding=ENCODING, newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(names)
+        for row in table.rows:
+            writer.writerow([_cell(row.get(name)) for name in names])
+
+
+def write_export(parent, name: str, tables: list[Table], readme) -> dict:
+    """``parent`` の中にフォルダ ``name`` を作り（あれば ``name_2`` …）、行のある表と README を書く。
+
+    ``readme(書いた表)`` は README.md の本文を返す。"""
+    parent = Path(parent)
+    written = [table for table in tables if table.rows]
+    if not written:
+        raise ValueError("書き出すデータがありません")
+    folder = parent / name
+    number = 2
+    while folder.exists():
+        folder = parent / f"{name}_{number}"
+        number += 1
+    folder.mkdir(parents=True)
+    for table in written:
+        write_tables(folder / table.file_name, table)
+    (folder / README_NAME).write_text(readme(written), encoding=ENCODING)
+    return {
+        "path": str(folder),
+        "files": [README_NAME, *(table.file_name for table in written)],
+        "row_counts": {table.file_name: len(table.rows) for table in written},
+    }
+
+
+def _cell(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "有" if value else ""
+    if isinstance(value, float):
+        return f"{value:g}"
+    return " ".join(str(value).split())
+
+
+# ---- 列の定義（README にもそのまま書く） ----
+
+
+def school_master_table() -> Table:
+    return Table("学校マスター", "1行＝1校", [
+        ("school_id", "学校のID。ほかのファイルの school_id と結び付く"),
+        ("学校名", "画面に出す校名（略した名前）"),
+        ("正式名", "学校の正式な名前"),
+        ("都道府県", "学校のある都道府県"),
+        ("地区", "秋の地区大会・選抜の地区（北海道・東北・関東・東京・北信越・東海・近畿・中国・四国・九州）"),
+        ("公立/私立", "公立か私立か"),
+        ("夏の代表地区", "夏の甲子園の代表が2校ある都道府県での区分（北北海道・南北海道・東東京・西東京）。ほかは空欄"),
+    ])
+
+
+def entrant_table() -> Table:
+    return Table("大会出場校", "1行＝1大会×1チーム（連合チームは代表校の school_id）", [
+        ("year", "年度（4月〜翌年3月）"),
+        ("competition_id", "大会のID"),
+        ("大会名", "大会の名前"),
+        ("school_id", "学校のID（連合チームは代表校）"),
+        ("学校名", "校名（連合チームは「代表校・ほかの学校」）"),
+        ("都道府県", "学校のある都道府県"),
+        ("連合の構成校", "連合チームのときの、代表校以外の構成校の school_id（「／」区切り）"),
+        ("出場の経緯", "この大会に出た理由（前の大会の成績・21世紀枠・神宮枠・予選から・本大会からなど）"),
+        ("シード", "シードの順（第1シード＝1）。シードでなければ空欄"),
+        ("予選のブロック", "本大会の前の予選に出たときのブロック・地区の名前"),
+        ("本大会の枠番号", "本大会の組み合わせの上からの位置（1から）。本大会に出ていなければ空欄"),
+        ("初戦の相手 school_id", "この大会の最初の試合の相手"),
+        ("初戦の相手", "最初の試合の相手の校名"),
+        ("通算出場回数（実際）", "甲子園（夏・選抜）だけ。ゲーム開始前の実際の出場回数（夏は第107回、選抜は第98回まで）"),
+        ("通算出場回数（ゲーム内）", "ゲームの中での出場回数（今回を含む）。甲子園は実際＋ゲーム内が「〇回目」"),
+        ("前回の出場年度", "前にこの大会に出た年度（実際の記録も含む）。初めてなら空欄"),
+        ("最終成績", "この大会の成績（優勝・準優勝・ベスト4・3回戦敗退など。途中なら「勝ち残り」）"),
+    ])
+
+
+def match_table() -> Table:
+    return Table("試合結果", "1行＝1試合（組み合わせが決まった試合。まだの試合は状態が「未実施」で得点が空欄）", [
+        ("year", "年度"),
+        ("competition_id", "大会のID"),
+        ("大会名", "大会の名前"),
+        ("match_id", "試合のID（大会の中で一意。year・competition_id と合わせて結び付ける）"),
+        ("日付", "試合の日"),
+        ("回戦", "回戦（予選は段階とブロックの名前）"),
+        ("状態", "終了・未実施"),
+        ("先攻 school_id", "先攻の学校のID"),
+        ("先攻 学校名", "先攻の校名"),
+        ("後攻 school_id", "後攻の学校のID"),
+        ("後攻 学校名", "後攻の校名"),
+        ("先攻 得点", "先攻の得点"),
+        ("後攻 得点", "後攻の得点"),
+        ("勝者 school_id", "勝った学校のID"),
+        ("先攻 イニング得点", "1回からの得点を「-」でつないだもの。行わなかった裏は「x」、サヨナラは「1x」"),
+        ("後攻 イニング得点", "同上"),
+        ("先攻 安打", "先攻の安打"),
+        ("後攻 安打", "後攻の安打"),
+        ("先攻 失策", "先攻の失策"),
+        ("後攻 失策", "後攻の失策"),
+        ("延長回数", "9回を超えた回の数（10回までなら1）。延長でなければ空欄"),
+        ("タイブレーク", "タイブレーク（10回から無死一・二塁）になったら「有」"),
+        ("コールド", "コールドゲームなら「7回コールド」のように終わった回"),
+        ("勝ち投手 player_id", "勝利投手の選手ID"),
+        ("勝ち投手", "勝利投手の名前"),
+        ("負け投手 player_id", "敗戦投手の選手ID"),
+        ("負け投手", "敗戦投手の名前"),
+        ("先攻 強さの全国順位", "学校戦力.csv の総合力の全国順位（同じ時点）。出せないときは空欄"),
+        ("後攻 強さの全国順位", "同上"),
+        ("詳細", "記録の少ない試合の印。個人成績のない試合は「得点のみ」、得点の記録もない試合は「勝敗のみ」"),
+    ])
+
+
+def player_match_table() -> Table:
+    return Table("試合の個人成績", "1行＝1試合×1選手（出場した選手だけ）", [
+        ("year", "年度"),
+        ("competition_id", "大会のID"),
+        ("match_id", "試合のID（試合結果.csv と year・competition_id・match_id で結び付く）"),
+        ("school_id", "試合に出たチームの学校のID（連合チームは代表校）"),
+        ("player_id", "選手のID"),
+        ("選手名", "選手の名前"),
+        ("学年", "その時の学年"),
+        ("打順", "打順（途中出場は入った打順）。打順に入らなかった投手は空欄"),
+        ("出場", "先発・代打・代走・守備固め・途中出場（投手交代など）"),
+        ("途中出場の回", "途中出場した回（「7回表」）"),
+        ("守備位置", "守った位置の移り変わり（「遊→二」）。守備に就かなければ空欄"),
+        ("打数", "打者の成績（打席に立たなかった選手は空欄）"),
+        ("安打", ""), ("二塁打", ""), ("三塁打", ""), ("本塁打", ""), ("打点", ""),
+        ("四死球", "四球＋死球"), ("三振", ""), ("盗塁", ""),
+        ("投球回", "投手の成績（投げなかった選手は空欄）。「5 1/3」のように"),
+        ("球数", ""), ("被安打", ""), ("与四死球", "与四球＋与死球"), ("奪三振", ""),
+        ("失点", ""), ("自責点", ""),
+        ("勝敗", "勝利投手は「勝」、敗戦投手は「敗」"),
+    ])
+
+
+def school_strength_table() -> Table:
+    return Table("学校戦力", "1行＝1校×1時点", [
+        ("year", "年度"),
+        ("時点", "値をとった時点"),
+        ("school_id", "学校のID"),
+        ("学校名", "校名"),
+        ("総合力", "学校の総合力（部員の能力から計算。高いほど強い）"),
+        ("総合ランク", "総合力の段階（画面と同じS〜G。README の「学校の総合力」）"),
+        *((label, f"学校の{label}の力（総合力と同じ尺度）") for _, label in SCHOOL_ABILITIES),
+        ("全国の順位", "総合力の全国の順位（全加盟校の中）"),
+        ("県内の順位", "総合力の都道府県の中の順位"),
+        ("評判", "学校の評判のランク（README の「評判」）"),
+        ("新入生の質", "その年度の新入生の入部品質（全国の平均が0、大きいほど良い選手が入る）"),
+        ("部員数", "その時点の部員の数（夏の大会で引退した3年生を除く）"),
+        ("連合チーム", "この大会に連合チームで出たら「有」"),
+        ("監督 coach_id", "監督のID"),
+        ("監督名", "監督の名前"),
+    ])
+
+
+def player_ability_table(bands) -> Table:
+    ability_columns = []
+    for key in ABILITY_ORDER:
+        label = ABILITY_NAMES[key]
+        if key == "velocity_kmh":
+            ability_columns.append((label, "最速（km/h）。投手だけ"))
+            continue
+        ability_columns.append((label, "能力の値（1〜100）。投手だけ・捕手だけの能力はほかの選手は空欄"))
+        ability_columns.append((f"{label}_段階", f"{label}の段階（{band_text(bands)}）"))
+    return Table("選手能力", "1行＝1選手×1時点", [
+        ("year", "年度"),
+        ("時点", "値をとった時点"),
+        ("school_id", "学校のID"),
+        ("player_id", "選手のID"),
+        ("選手名", "選手の名前"),
+        ("学年", "その時点の学年"),
+        ("出身都道府県", "出身の都道府県"),
+        ("県外出身", "学校と違う都道府県の出身なら「有」"),
+        ("投打", "右投左打など"),
+        ("主な守備位置", "本職の守備位置"),
+        ("選手の総合", "能力ランキングの画面と同じ選手の総合（野手・投手で別の重み）"),
+        *ability_columns,
+        ("プロ注目", "能力ランキングのプロ注目に入る選手なら「有」"),
+        ("プロ注目の理由", "入学時の有望選手、またはS段階の主な能力（「・」区切り）"),
+        ("怪我", "その時点で怪我をしていれば重さ"),
+        ("復帰予定日", "怪我から戻る見込みの日"),
+        ("この大会のベンチ入り", "この大会の登録メンバー（20人まで）なら「有」"),
+        ("引退", "その時点で引退している3年生なら「有」（夏の大会のあと）"),
+    ])
+
+
+def band_text(bands) -> str:
+    return "・".join(f"{band['grade']} {band['min']}以上" for band in bands[:-1]) + \
+        f"・{bands[-1]['grade']} それ未満"
+
+
+# ---- 大会の範囲 ----
+
+
+class CompetitionExport:
+    """1つの大会の出場校・試合・個人成績（と今の年度なら学校戦力・選手能力）。"""
+
+    def __init__(self, data, school_year, competition_id: str):
+        self.data = data
+        self.year = int(school_year)
+        self.cid = competition_id
+        self.bracket = data.bracket(self.year, competition_id)
+        self.competition = self.bracket["competition"]
+        self.repo = data.service.repo
+        self.row = self.repo.competitions.get(competition_id, {})
+        season = data._season_of(self.year)
+        self.season = season
+        self.scheduled = season.competitions.get(competition_id) if season is not None else None
+        if self.scheduled is None:
+            raise ValueError("この大会はまだ組み合わせが決まっていません")
+        self.main = main_runtime(self.scheduled)
+        self.today = data.state.current_date
+        live = getattr(data.state, "seasons", None)
+        self.live = self.year in (live if live is not None else {data.state.year: data.state})
+        self.current = self.live and self.year == data._current_year()
+        self.notes: list[str] = []
+        self.teams = self._teams()
+        self._ranks: dict | None = None
+        self._abilities: dict = {}
+
+    @property
+    def name(self) -> str:
+        return self.competition["name"]
+
+    @property
+    def scope_name(self) -> str:
+        return f"{self.year}年度{self.competition.get('short_name') or self.name}"
+
+    def point_label(self) -> str:
+        return f"書き出した時点（{self.today.isoformat()}）"
+
+    # -- 出場校 --
+
+    def _teams(self) -> list[str]:
+        """大会に出たチーム（連合チームは代表校）。全国大会は画面の出場校一覧の並び、ほかは都道府県・ID順。"""
+        ids = set(self.main.entrant_school_ids) if self.main is not None else set()
+        for row in self.scheduled.matches.values():
+            ids |= {team for team in (row.team1_id, row.team2_id) if team}
+        listed = [row["school_id"] for row in self.bracket.get("entrants") or ()]
+        rest = sorted(ids - set(listed), key=lambda sid: (
+            self.repo.schools.get(sid, {}).get("prefecture_code", ""), sid))
+        return [sid for sid in listed if sid in ids or not ids] + rest
+
+    def members_of(self, team: str) -> tuple[str, ...]:
+        union = self.data.union(team, self.cid, self.year)
+        return tuple(union.schools) if union is not None else (team,)
+
+    def schools(self) -> list[str]:
+        """出場した学校（連合チームの構成校も入れる）。"""
+        out = []
+        for team in self.teams:
+            for school in self.members_of(team):
+                if school not in out:
+                    out.append(school)
+        return out
+
+    def team_name(self, team: str) -> str:
+        return self.data.union_name(team, self.cid, self.year) or self.data.names(team)
+
+    def prefecture(self, school_id: str) -> str:
+        code = self.repo.schools.get(school_id, {}).get("prefecture_code")
+        return self.data.prefectures.get(code, "")
+
+    def _matches(self) -> list:
+        return sorted(
+            (row for row in self.scheduled.matches.values() if row.team1_id and row.team2_id),
+            key=lambda row: (row.match_date or "9", row.match_id),
+        )
+
+    def round_name(self, row) -> str:
+        if row.stage_code == "MAIN":
+            return row.round_name
+        return self.data.stage_label(row.match_id, row.group_name)
+
+    def entrant_rows(self) -> list[dict]:
+        data = self.data
+        results = data._results(self.year)
+        history = data._appearance_history(self.cid, self.teams, self.year)
+        kind = data._kind(self.cid)
+        seeds = seed_numbers(self.main) if self.main is not None else {}
+        slots = {
+            school: index for index, school in enumerate(
+                (school for school in (self.main.initial_slots if self.main else ()) if school), start=1)
+        }
+        basis = data._selection_basis(self.year, self.cid) if kind == "spring" else {}
+        matches = self._matches()
+        rows = []
+        for team in self.teams:
+            mine = [row for row in matches if team in (row.team1_id, row.team2_id)]
+            first = mine[0] if mine else None
+            opponent = (first.team2_id if first.team1_id == team else first.team1_id) if first else ""
+            group = next((row.group_name or self.round_name(row) for row in mine if row.stage_code != "MAIN"), "")
+            finish = next((r["finish"] for r in results.get(team, ()) if r["competition_id"] == self.cid), "")
+            actual, game, last = self._appearances(team, kind, history)
+            rows.append({
+                "year": self.year, "competition_id": self.cid, "大会名": self.name,
+                "school_id": team, "学校名": self.team_name(team), "都道府県": self.prefecture(team),
+                "連合の構成校": "／".join(self.members_of(team)[1:]),
+                "出場の経緯": self._route(team, results, basis, group),
+                "シード": seeds.get(team), "予選のブロック": group,
+                "本大会の枠番号": slots.get(team),
+                "初戦の相手 school_id": opponent,
+                "初戦の相手": self.team_name(opponent) if opponent else "",
+                "通算出場回数（実際）": actual, "通算出場回数（ゲーム内）": game,
+                "前回の出場年度": last, "最終成績": finish,
+            })
+        return rows
+
+    def _appearances(self, team: str, kind: str, history: dict) -> tuple:
+        """(実際の出場回数, ゲーム内の出場回数（今回を含む）, 前回の出場年度)。"""
+        data = self.data
+        this_year = data._series_year(self.cid, self.year)
+        game_years = {y for y in history.get(team, {}).get("appear", ()) if y < this_year}
+        actual_count, actual_years = None, set()
+        if kind:
+            count, years, _ = actual_history(data.actual_koshien.get(team, {}).get(kind), kind)
+            actual_count, actual_years = count, set(years)
+        before = [y for y in game_years | actual_years if y < this_year]
+        # 選抜は回数を暦の年で数える（3月の大会）。年度に直す
+        shift = this_year - self.year
+        return actual_count, len(game_years) + 1, (max(before) - shift) if before else None
+
+    def _route(self, team: str, results: dict, basis: dict, group: str) -> str:
+        """出場の経緯。この大会の予選に出たチームは「予選（ブロック）から」、全国・地区大会は同じ年度の
+        前の段階の大会の成績、都道府県の大会で予選のないチームは「本大会から」。"""
+        if group:
+            return f"予選（{group}）から"
+        level = self.competition.get("level", "")
+        if level == "local":
+            return "本大会から"
+        segment = FEEDER_SEGMENT.get(self.row.get("competition_type"), self.row.get("season_segment"))
+        start = self.competition.get("start_date") or "9"
+        feeders = [
+            r for r in results.get(team, ())
+            if r["competition_id"] != self.cid and r["segment"] == segment
+            and LEVEL_RANK.get(r["level"], 0) < LEVEL_RANK.get(level, 0) and r["first_date"] < start
+        ]
+        feeders.sort(key=lambda r: (LEVEL_RANK.get(r["level"], 0), r["first_date"]))
+        text = f"{feeders[-1]['competition_name']} {feeders[-1]['finish']}" if feeders else ""
+        special = BASIS_LABELS.get(basis.get(team, ""))
+        if special:
+            return f"{special}（{text}）" if text else special
+        return text
+
+    # -- 学校マスター --
+
+    def master_rows(self) -> list[dict]:
+        return school_master_rows(self.data, self.schools(), self.year)
+
+    # -- 試合 --
+
+    def match_rows(self, details: dict) -> list[dict]:
+        tiebreak = _tiebreak_inning(self.data)
+        ranks = self.national_ranks()
+        rows = []
+        for row in self._matches():
+            view = details.get(row.match_id)
+            board = {line["school_id"]: line for line in (view or {}).get("board") or ()}
+            decisions = (view or {}).get("decisions") or {}
+            innings = max((len(line["cells"]) for line in board.values()), default=0)
+            done = row.status == "completed"
+            out = {
+                "year": self.year, "competition_id": self.cid, "大会名": self.name,
+                "match_id": row.match_id, "日付": row.match_date, "回戦": self.round_name(row),
+                "状態": "終了" if done else "未実施",
+                "先攻 school_id": row.team1_id, "先攻 学校名": self.team_name(row.team1_id),
+                "後攻 school_id": row.team2_id, "後攻 学校名": self.team_name(row.team2_id),
+                "先攻 得点": row.team1_score if done else None,
+                "後攻 得点": row.team2_score if done else None,
+                "勝者 school_id": row.winner_id if done else "",
+                "延長回数": innings - 9 if innings > 9 else None,
+                "タイブレーク": bool(tiebreak and innings >= tiebreak),
+                "コールド": (view or {}).get("called", ""),
+                "先攻 強さの全国順位": ranks.get(row.team1_id),
+                "後攻 強さの全国順位": ranks.get(row.team2_id),
+                "詳細": _detail_label(done, view, row),
+            }
+            for side, team in (("先攻", row.team1_id), ("後攻", row.team2_id)):
+                line = board.get(team)
+                if line is None:
+                    continue
+                out[f"{side} イニング得点"] = "-".join(cell or "0" for cell in line["cells"])
+                out[f"{side} 安打"] = line.get("hits")
+                out[f"{side} 失策"] = line.get("errors")
+            for key, side in (("win", "勝ち投手"), ("loss", "負け投手")):
+                if decisions.get(key):
+                    out[f"{side} player_id"] = decisions[key]["player_id"]
+                    out[side] = decisions[key]["name"]
+            rows.append(out)
+        return rows
+
+    def details(self) -> dict:
+        """match_id → 試合の画面のデータ（終わった試合だけ）。"""
+        out = {}
+        for row in self._matches():
+            if row.status == "completed":
+                out[row.match_id] = self.data.match(self.year, self.cid, row.match_id)
+        return out
+
+    def player_match_rows(self, details: dict) -> list[dict]:
+        rows = []
+        for match_id, view in details.items():
+            if not view.get("has_detail"):
+                continue
+            decided = {
+                (v["school_id"], v["player_id"]): label
+                for key, label in (("win", "勝"), ("loss", "敗"))
+                for v in [((view.get("decisions") or {}).get(key))] if v
+            }
+            for team in (view["team1_id"], view["team2_id"]):
+                players = self._match_players(team)
+                rows.extend(player_match_rows(view, team, players, decided,
+                                              year=self.year, competition_id=self.cid))
+        return rows
+
+    def _match_players(self, team: str) -> dict:
+        """選手ID → 選手（学年を出すのに使う。試合の画面と同じ名簿から）。"""
+        data = self.data
+        if self.live:
+            return data._players(self.season, self.cid, team) or data._union_roster_players(
+                self.year, self.cid, team)
+        return data._union_roster_players(self.year, self.cid, team)
+
+    # -- 今の年度の戦力・能力 --
+
+    def _members(self) -> dict | None:
+        return self.data._today_members() if self.current else None
+
+    def national_ranks(self) -> dict[str, int]:
+        """学校ID → 総合力の全国順位（今の年度の大会のときだけ。書き出した時点の値）。"""
+        if self._ranks is not None:
+            return self._ranks
+        self._ranks = {}
+        members = self._members()
+        if members is None:
+            return self._ranks
+        data = self.data
+        data.abilities.compute(members, self.year, data.session.plan.rng_seed)
+        values, _ = data.abilities.get(members, self.year)
+        self._abilities = values
+        order = sorted((sid for sid, v in values.items() if v), key=lambda sid: (-values[sid]["overall"], sid))
+        self._ranks = {sid: place for place, sid in enumerate(order, start=1)}
+        return self._ranks
+
+    def strength_rows(self) -> list[dict]:
+        if not self.current:
+            return []
+        data = self.data
+        ranks = self.national_ranks()
+        members = self._members() or {}
+        values = self._abilities
+        by_prefecture: dict[str, list[str]] = {}
+        for sid in ranks:
+            code = self.repo.schools.get(sid, {}).get("prefecture_code", "")
+            by_prefecture.setdefault(code, []).append(sid)
+        local = {sid: place for ids in by_prefecture.values()
+                 for place, sid in enumerate(sorted(ids, key=ranks.get), start=1)}
+        reputation = data._reputation_ranks()
+        coaches = getattr(data.state, "coaches", None)
+        unions = {school for team in self.teams for school in self.members_of(team)[1:]} | {
+            team for team in self.teams if len(self.members_of(team)) > 1}
+        rows = []
+        for sid in self.schools():
+            value = values.get(sid) or {}
+            coach = coaches.for_school(sid, on=self.today) if coaches is not None else None
+            rows.append({
+                "year": self.year, "時点": self.point_label(), "school_id": sid,
+                "学校名": data.names(sid),
+                "総合力": value.get("overall"), "総合ランク": school_rank(value.get("overall"), data.config),
+                **{label: value.get(key) for key, label in SCHOOL_ABILITIES},
+                "全国の順位": ranks.get(sid), "県内の順位": local.get(sid),
+                "評判": reputation.get(sid, ""),
+                "新入生の質": _intake_quality(data, sid, self.year),
+                "部員数": len(members.get(sid, ())),
+                "連合チーム": sid in unions,
+                "監督 coach_id": coach.coach_id if coach is not None else "",
+                "監督名": coach.display_name if coach is not None else "",
+            })
+        return rows
+
+    def player_ability_rows(self, bands) -> list[dict]:
+        if not self.current:
+            return []
+        data = self.data
+        members = self._members() or {}
+        rosters = getattr(data.state, "rosters", None)
+        if rosters is None:
+            return []
+        bench = {}
+        for team in self.teams:
+            bench.update(data._players(self.season, self.cid, team))
+        rows_by_school: dict[str, list] = {}
+        for sid in self.schools():
+            players = {p.player_id: p for p in members.get(sid, ())}
+            for pid, player in bench.items():
+                if player.school_id == sid and pid not in players:
+                    players[pid] = player
+            rows_by_school[sid] = sorted(players.values(), key=lambda p: (-p.academic_year, p.roster_no))
+        current = {p.player_id for players in members.values() for p in players}
+        ranking = {row["player_id"]: row for row in data._ranking_players(
+            data._ability_ranking_config(), rows_by_school, use_cache=False)}
+        rows = []
+        for sid, players in rows_by_school.items():
+            code = self.repo.schools.get(sid, {}).get("prefecture_code", "")
+            for player in players:
+                snapshot = data.abilities.player(player, self.year, data.session.plan.rng_seed)
+                values = snapshot_values(snapshot)
+                injury = data._injury_now(player)
+                ranked = ranking.get(player.player_id, {})
+                row = {
+                    "year": self.year, "時点": self.point_label(), "school_id": sid,
+                    "player_id": player.player_id, "選手名": player.display_name,
+                    "学年": player.academic_year,
+                    "出身都道府県": data.prefectures.get(player.hometown_prefecture_code, ""),
+                    "県外出身": bool(player.hometown_prefecture_code) and player.hometown_prefecture_code != code,
+                    "投打": f"{HANDS.get(player.throws, player.throws)}投{HANDS.get(player.bats, player.bats)}打",
+                    "主な守備位置": POSITION_LABELS.get(player.primary_position, ""),
+                    "選手の総合": ranked.get("overall"),
+                    "プロ注目": bool(ranked.get("reasons")),
+                    "プロ注目の理由": "・".join(
+                        "入学時の有望選手" if reason == "prospect" else ABILITY_NAMES.get(reason, reason)
+                        for reason in ranked.get("reasons") or ()),
+                    "怪我": injury["label"] if injury else "",
+                    "復帰予定日": injury["return_date"] if injury else "",
+                    "この大会のベンチ入り": player.player_id in bench,
+                    "引退": player.player_id not in current,
+                }
+                for item in ability_rows(values, player.primary_position, bands):
+                    row[item["label"]] = item["value"]
+                    if item["rank"]:
+                        row[f"{item['label']}_段階"] = item["rank"]
+                rows.append(row)
+        return rows
+
+    # -- まとめ --
+
+    def tables(self, bands) -> list[Table]:
+        details = self.details()
+        out = [
+            school_master_table(), entrant_table(), match_table(), player_match_table(),
+            school_strength_table(), player_ability_table(bands),
+        ]
+        master, entrants, matches, players, strength, abilities = out
+        master.rows = self.master_rows()
+        entrants.rows = self.entrant_rows()
+        matches.rows = self.match_rows(details)
+        players.rows = self.player_match_rows(details)
+        strength.rows = self.strength_rows()
+        abilities.rows = self.player_ability_rows(bands)
+        if not self.current:
+            self.notes.append(
+                "学校戦力.csv・選手能力.csv：前の年度の大会なので出していない（大会のときの能力は"
+                "保存していない。今の年度の大会だけ、書き出した時点の値を出す）")
+        else:
+            self.notes.append(
+                "学校戦力.csv・選手能力.csv・試合結果.csv の強さの順位は、大会が始まったときではなく"
+                f"書き出した時点（{self.today.isoformat()}）の値")
+        if any(row["詳細"] for row in matches.rows):
+            self.notes.append("試合結果.csv：詳細が「得点のみ」「勝敗のみ」の試合は、個人成績・イニング得点がない"
+                              "（ゲーム開始前に処理した試合など）")
+        return out
+
+
+# ---- 行の組み立て（画面のデータから） ----
+
+
+def school_master_rows(data, school_ids, year: int) -> list[dict]:
+    repo = data.service.repo
+    regions = _region_names(repo.data_dir)
+    areas = _summer_areas(data, year)
+    rows = []
+    for sid in school_ids:
+        school = repo.schools.get(sid, {})
+        code = school.get("prefecture_code", "")
+        rows.append({
+            "school_id": sid, "学校名": data.names(sid), "正式名": data._official_name(sid),
+            "都道府県": data.prefectures.get(code, ""),
+            "地区": regions.get(data._regions.get(code, ""), ""),
+            "公立/私立": "私立" if repo.ownership_type(sid) == "private" else "公立",
+            "夏の代表地区": areas.get(sid, ""),
+        })
+    return rows
+
+
+def player_match_rows(view: dict, team: str, players: dict, decided: dict, *,
+                      year: int, competition_id: str) -> list[dict]:
+    """試合の画面のデータ（``competition_views.match_detail``）から、1チームの選手ごとの行。"""
+    lineup = (view.get("lineups") or {}).get(team) or {}
+    starters = {p["player_id"] for p in lineup.get("players") or ()}
+    if lineup.get("pitcher"):
+        starters.add(lineup["pitcher"]["player_id"])
+    entered = {}
+    for change in view.get("lineup_changes") or ():
+        if change.get("school_id") != team:
+            continue
+        incoming = [change.get("incoming")] + [b.get("incoming") for b in change.get("batting_changes") or ()]
+        if change.get("pitcher_change"):
+            incoming.append(change["pitcher_change"].get("incoming"))
+        for person in incoming:
+            if person and person["player_id"] not in starters and person["player_id"] not in entered:
+                entered[person["player_id"]] = (
+                    REASON_LABELS.get(change.get("reason"), "途中出場"),
+                    f"{change['inning']}回{change['half']}",
+                )
+    batting = {row["player_id"]: row for row in (view.get("batting") or {}).get(team) or ()}
+    pitching = {row["player_id"]: row for row in (view.get("pitching") or {}).get(team) or ()}
+    order = list(batting) + [pid for pid in pitching if pid not in batting]
+    rows = []
+    for pid in order:
+        bat, pitch = batting.get(pid), pitching.get(pid)
+        player = players.get(pid)
+        name = (bat or pitch)["name"]
+        how, when = ("先発", "") if pid in starters or pid not in entered else entered[pid]
+        position = (bat or pitch).get("position", "")
+        row = {
+            "year": year, "competition_id": competition_id, "match_id": view["match_id"],
+            "school_id": team, "player_id": pid, "選手名": name,
+            "学年": player.academic_year if player is not None else None,
+            "打順": (bat or {}).get("batting_order"),
+            "出場": how, "途中出場の回": when,
+            "守備位置": position if position not in ("守備出場なし", "配置記録なし") else "",
+            "勝敗": decided.get((team, pid), ""),
+        }
+        if bat is not None and _came_to_bat(bat):
+            row.update({
+                "打数": bat["at_bats"], "安打": bat["hits"], "二塁打": bat["doubles"],
+                "三塁打": bat["triples"], "本塁打": bat["home_runs"], "打点": bat["rbi"],
+                "四死球": bat["walks"] + bat["hit_by_pitch"], "三振": bat["strikeouts"],
+                "盗塁": bat["stolen_bases"],
+            })
+        if pitch is not None and (pitch.get("outs") or pitch.get("batters_faced")):
+            row.update({
+                "投球回": pitch["innings"], "球数": pitch["pitches"], "被安打": pitch["hits_allowed"],
+                "与四死球": pitch["walks"] + pitch["hit_batters"], "奪三振": pitch["strikeouts"],
+                "失点": pitch["runs_allowed"], "自責点": pitch["earned_runs"],
+            })
+        rows.append(row)
+    return rows
+
+
+def _detail_label(done: bool, view, row) -> str:
+    """試合結果の「詳細」：個人成績のない試合は「得点のみ」、得点もなければ「勝敗のみ」。"""
+    if not done or (view or {}).get("has_detail"):
+        return ""
+    return "得点のみ" if row.team1_score is not None else "勝敗のみ"
+
+
+def _came_to_bat(stat: dict) -> bool:
+    return any(int(stat.get(key) or 0) for key in ("at_bats", "walks", "hit_by_pitch", "sacrifice_bunts"))
+
+
+def school_rank(value, config: dict) -> str:
+    """学校の総合力の段階（画面の ``rankOf`` と同じ。``screen_v1.json`` の ``ability_ranks``）。"""
+    if value is None:
+        return ""
+    for label, minimum in config["ability_ranks"].items():
+        if value >= minimum:
+            return label
+    return "G"
+
+
+def _tiebreak_inning(data) -> int | None:
+    import json
+
+    path = data.config_root / "match" / "game_rules_v1.json"
+    return json.loads(path.read_text(encoding="utf-8")).get("tiebreak", {}).get("start_inning")
+
+
+def _intake_quality(data, school_id: str, year: int):
+    rosters = getattr(data.state, "rosters", None)
+    generator = getattr(rosters, "ability_generator", None)
+    model = getattr(generator, "intake_model", None)
+    if model is None:
+        return None
+    profile = model.profile(school_id=school_id, entry_year=year, base_seed=rosters.career_seed)
+    return round(profile.intake_quality_z, 3)
+
+
+def _region_names(data_dir) -> dict[str, str]:
+    from .paths import resolve_data_file
+
+    with resolve_data_file(data_dir, "baseball_regions.csv").open(encoding="utf-8-sig", newline="") as handle:
+        return {row["region_id"]: row["region_name"] for row in csv.DictReader(handle)}
+
+
+def _summer_areas(data, year: int) -> dict[str, str]:
+    """学校ID → 夏の代表地区（夏の地方大会が2つある都道府県だけ。その年度の区分）。"""
+    repo = data.service.repo
+    by_prefecture: dict[str, list[dict]] = {}
+    for cid, row in repo.competitions.items():
+        if row.get("competition_type") == "summer_local_qualifier" and row.get("qualifying_area_id"):
+            by_prefecture.setdefault(row.get("prefecture_code", ""), []).append(row)
+    out = {}
+    for rows in by_prefecture.values():
+        if len(rows) < 2:
+            continue
+        for row in rows:
+            name = data.competition_names(row["competition_id"], row["competition_name"])
+            name = name.replace("夏・", "").removesuffix("大会")
+            for sid in repo.group_school_ids({"source_area_ids": row["qualifying_area_id"]}, year):
+                out[sid] = name
+    return out
+
+
+# ---- README ----
+
+GAME_PREMISE = """\
+## この資料について
+
+- これは高校野球のシミュレーションゲーム「ココシミュNew」の**ゲームの中の世界**の記録です。
+- 校名・所在地は実在の学校ですが、**選手・監督の名前と能力、ゲーム開始後の試合の結果はすべて架空**です。
+- 分析・展望を書くときは、**ここにある数字だけを使ってください**。実在の選手名、現実の試合結果、
+  現実の学校の強さ・評判の知識で補ったり、言い換えたりしないでください。
+- ゲームは2026年4月に始まりました。甲子園の出場回数のうち、ゲーム開始前の分は実際の記録
+  （夏は第107回〈2025年〉まで、選抜は第98回〈2026年3月〉まで）、それより後はゲームの中の結果です。
+  「通算出場回数」は実際の記録＋ゲームの中の回数です。
+"""
+
+YEAR_RULES = """\
+## 年度の数え方
+
+- 年度は4月1日〜翌年3月31日（year の列）。2026年度は2026年4月〜2027年3月。
+- 1年度の流れ：春季県大会（4〜5月）→ 春季地区大会 → 夏の地方大会（6〜7月）→ 夏の甲子園（8月）→
+  秋季県大会 → 秋季地区大会 → 明治神宮大会（11月）→ 選抜（翌年3月）。
+- 選抜はその年度の秋の地区大会の成績などで選ばれ、翌年3月に行われます。year は秋と同じ年度
+  （2026年度の選抜は2027年3月の大会）。
+- 3年生は自分の学校の夏の大会が終わると引退し、3月に卒業します。4月に新入生が入ります。
+"""
+
+VELOCITY_NOTE = (
+    "球速は最速（km/h）。全国の3年生投手の平均は128〜129km/h、145km/h以上は1学年で100〜150人ほど、"
+    "150km/h以上は1学年で十数人の目安です。"
+)
+
+
+def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
+    data = export.data
+    bands = data._player_bands()
+    lines = [
+        f"# AI分析用データ：{export.name}（{export.year}年度）",
+        "",
+        GAME_PREMISE,
+        "## 書き出した範囲と時点",
+        "",
+        f"- 範囲：大会「{export.name}」（{export.year}年度、competition_id {export.cid}、"
+        f"{LEVEL_NAMES.get(export.competition.get('level', ''), '')}の大会、{export.competition.get('status_label', '')}）",
+        f"- 書き出した時点（ゲームの中の日付）：{export.today.isoformat()}",
+        f"- 出場チーム：{len(export.teams)}",
+        "",
+        YEAR_RULES,
+        "## 能力・強さの見方",
+        "",
+        f"- 選手の能力は1〜100。段階は {band_text(bands)}（画面と同じ）。Sはプロ注目の選手だけで、"
+        "全国でも1つの能力につき数十人です。",
+        f"- {VELOCITY_NOTE}",
+        "- 学校の総合力は、部員の能力から計算した学校の強さです。段階は "
+        + "・".join(f"{label} {minimum}以上" for label, minimum in data.config["ability_ranks"].items())
+        + "・G それ未満（画面と同じ）。全国の順位は全加盟校の中の順位です。",
+        "- 評判は学校の人気・実績で、新入生の質に効きます。段階は " + _reputation_text(data) + "。",
+        "- 新入生の質は全国の平均が0で、大きいほど能力の高い新入生が入ります（標準偏差はおよそ1）。",
+        "",
+        "## 出したファイル",
+        "",
+    ]
+    for table in tables:
+        lines += [f"### {table.file_name}（{len(table.rows)}行）", "", f"- {table.unit}", ""]
+        lines += ["| 列 | 意味 |", "|---|---|"]
+        lines += [f"| {name} | {text} |" for name, text in table.columns]
+        lines.append("")
+    lines += [
+        "## 結び付け方",
+        "",
+        "- 学校は school_id、選手は player_id、監督は coach_id、大会は competition_id、年度は year で結び付けます。",
+        "- 試合は year・competition_id・match_id の3つで1試合です（試合結果.csv と 試合の個人成績.csv）。",
+        "- 空欄は「値がない・当てはまらない」です。",
+        "",
+        "## 出せなかったもの",
+        "",
+    ]
+    lines += [f"- {note}" for note in export.notes] or ["- なし"]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _reputation_text(data) -> str:
+    rep = getattr(data.state, "reputation", None)
+    labels = list(getattr(rep, "rank_labels", None) or ())
+    if not labels:
+        return "・".join(data._reputation_labels())
+    parts = []
+    previous = 1.0
+    for label, minimum in labels:
+        share = (previous - float(minimum)) * 100
+        parts.append(f"{label} 全国の{share:g}%")
+        previous = float(minimum)
+    return "・".join(parts) + "（上から順に）"
+
+
+# ---- 入口 ----
+
+
+def export_competition(data, school_year, competition_id: str, parent) -> dict:
+    """大会の範囲を ``parent`` の中のフォルダに書く。書いたフォルダとファイルを返す。"""
+    export = CompetitionExport(data, school_year, competition_id)
+    bands = data._player_bands()
+    tables = export.tables(bands)
+    name = folder_name(export.scope_name, export.today.isoformat())
+    return write_export(parent, name, tables, lambda written: readme_text(export, written))
+
+
+SCOPES = {"competition": lambda data, params, parent: export_competition(
+    data, params.get("school_year"), params.get("competition_id", ""), parent)}
+
+
+def export(data, scope: str, params: dict, parent) -> dict:
+    """画面の「AI分析用に出力」の入口。``scope`` は範囲（今は ``competition`` だけ）。"""
+    if scope not in SCOPES:
+        raise ValueError("その範囲はまだ出力できません")
+    return SCOPES[scope](data, params or {}, parent)

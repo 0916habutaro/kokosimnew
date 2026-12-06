@@ -3003,14 +3003,16 @@ class GameScreenData:
         })
         return out
 
-    def _ranking_players(self, config: dict, members: dict) -> list[dict]:
-        """今日の全部員の能力（総合・主な能力・プロ注目の理由）。同じ日・同じ名簿の能力なら前の結果。"""
+    def _ranking_players(self, config: dict, members: dict, *, use_cache: bool = True) -> list[dict]:
+        """今日の全部員の能力（総合・主な能力・プロ注目の理由）。同じ日・同じ名簿の能力なら前の結果。
+
+        一部の学校だけを出すとき（AI分析用の出力）は ``use_cache=False``（全部員の結果を覚え直さない）。"""
         rosters = getattr(self.state, "rosters", None)
         year = self._current_year()
         key = (id(self.session), self.session.slot_id, str(self.state.current_date), year,
                getattr(rosters, "version", None))
         cached = getattr(self, "_ranking_players_cache", None)
-        if cached is not None and cached[0] == key:
+        if use_cache and cached is not None and cached[0] == key:
             return cached[1]
         overall = config["player_overall"]
         keys = {kind: list(dict.fromkeys([*config["main_abilities"][kind], *overall[kind]]))
@@ -3056,7 +3058,8 @@ class GameScreenData:
                     "reasons": ability_rankings.featured_reasons(
                         values, prospect(player), main, lambda v: rank(v, bands), grade),
                 })
-        self._ranking_players_cache = (key, out)
+        if use_cache:
+            self._ranking_players_cache = (key, out)
         return out
 
     def _ability_ranking_config(self) -> dict:
@@ -3636,6 +3639,17 @@ class GameScreenData:
             })
         out.sort(key=lambda m: (m["match_date"], m["match_id"]))
         return {"school_id": school_id, "school_year": year, "matches": out}
+
+    # ---- AI分析用に出力 ----
+
+    def export_ai(self, scope: str, params: dict, directory: str) -> dict:
+        """AI分析用のデータを ``directory`` の中のフォルダに書く（``phase2_engine/ai_export.py``）。"""
+        from .. import ai_export
+
+        try:
+            return ai_export.export(self, scope, params, directory)
+        except OSError as exc:
+            return {"error": f"書き出せませんでした（{exc.strerror or exc}）"}
 
     # ---- セーブ ----
 
