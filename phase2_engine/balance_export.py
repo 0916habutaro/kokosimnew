@@ -66,7 +66,7 @@ CATEGORIES = (
     (("spring_regionals",), "大会の方式"), (("autumn_regionals",), "大会の方式"),
 )
 
-CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
+CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園の公立割合", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
                   "采配", "打撃", "選手", "部員", "評判", "連合", "大会の方式", "その他")
 
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
@@ -303,7 +303,7 @@ METRIC_COLUMNS = ("区分", "年度", "指標", "名前", "種", "値", "実際"
 def pooled_representation_values(reports: dict) -> dict:
     series = [report.get(POWER_KEY, {}).get("turnover", {}).get("public_representation")
               for report in reports.values()]
-    if not series or not all(series):
+    if len(series) < 2 or not all(series):
         return {}
     pooled = pooled_public_representation(series)
     return seed_values({POWER_KEY: {"turnover": {"public_representation": pooled}}})

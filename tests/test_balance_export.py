@@ -55,6 +55,13 @@ class MetricsCsvTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_compare_markdown_includes_public_representation(self):
+        report = {"通し": {"turnover": {"public_representation": {"通し": {"correlation": 0.75}}}}}
+        reports = {"7": report}
+        markdown = export.compare_markdown(export.compare_rows(reports, reports), only={"甲子園の公立割合"})
+        self.assertIn("### 甲子園の公立割合", markdown)
+        self.assertIn("0.75", markdown)
+
     def test_compare_markdown_includes_summer_qualifiers(self):
         before = {11: {"2026": {"local_per_game": {"batting_average": 0.28}}}}
         after = {11: {"2026": {"local_per_game": {"batting_average": 0.29}}}}
