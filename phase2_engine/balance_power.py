@@ -627,6 +627,109 @@ def _rows(name: str) -> list[dict]:
         return list(csv.DictReader(handle))
 
 
+def public_representation_counts(repo, appearances, century, years) -> dict:
+    """夏の代表区分で、春夏の出場（選抜の21世紀枠を除く）を数える。"""
+    group_of = school_group(repo, public_ownership_types())
+    district_of = {}
+    counts = {}
+    single = {}
+    for row in repo.competitions.values():
+        if row["competition_type"] != LOCAL or row.get("commemorative_parent_id"):
+            continue
+        area = row["qualifying_area_id"]
+        division = row["competition_name"].split("選手権", 1)[-1].removesuffix("大会")
+        if row["prefecture_code"] not in TWO_SLOT_PREFECTURES:
+            single[row["prefecture_code"]] = division
+        counts[division] = {"public_entries": 0, "entries": 0}
+        for school in repo.area_school_ids.get(("2026", area), ()):
+            district_of[school] = division
+
+    # 過去の出場校には現在の加盟校一覧にない学校もある。1代表の府県では県で対応する。
+    by_season = {kind: {"public_entries": 0, "entries": 0} for kind in (SPRING_KIND, SUMMER_KIND)}
+    for kind, totals in by_season.items():
+        for year in years:
+            for school in appearances.get(kind, {}).get(year, ()):
+                if kind == SPRING_KIND and (school, year) in century:
+                    continue
+                public = group_of(school) == "公立"
+                totals["public_entries"] += public
+                totals["entries"] += 1
+                division = district_of.get(school) or single.get(repo.schools.get(school, {}).get("prefecture_code"))
+                if division:
+                    counts[division]["public_entries"] += public
+                    counts[division]["entries"] += 1
+    by_season["春夏"] = {key: sum(row[key] for row in by_season.values()) for key in ("public_entries", "entries")}
+    return {"地区": counts, "全国": by_season}
+
+
+def public_representation(counts: dict, reference: dict) -> dict:
+    """件数から率・差・標準化した差を求め、実際の公立出場率で地区をまとめる。"""
+    def compare(game, actual):
+        n, m = game.get("entries", 0), actual.get("entries", 0)
+        public, public_actual = game.get("public_entries", 0), actual.get("public_entries", 0)
+        rate = public / n if n else None
+        real = public_actual / m if m else None
+        difference = rate - real if n and m else None
+        error = (rate * (1 - rate) / n + real * (1 - real) / m) ** 0.5 if n and m else None
+        return {"entries": n, "public_entries": public, "public_share": rate, "actual_entries": m,
+                "actual_public_entries": public_actual, "actual_public_share": real,
+                "share_difference": difference, "standardized_gap": abs(difference) / error if error else None}
+
+    groups = {label: [Counter(), Counter()] for label in ("公立が強い", "中くらい", "ほぼ私立")}
+    districts = {}
+    pairs = []
+    for district, game in counts["地区"].items():
+        actual = reference["地区"][district]
+        row = districts[district] = compare(game, actual)
+        real, rate = row["actual_public_share"], row["public_share"]
+        if real is None:
+            continue
+        label = "公立が強い" if real >= .4 else "中くらい" if real >= .1 else "ほぼ私立"
+        group_game, group_actual = groups[label]
+        group_game.update(game)
+        group_actual.update(actual)
+        if rate is not None:
+            pairs.append((rate, real))
+    correlation = None
+    if len(pairs) >= 2:
+        rates, real_rates = zip(*pairs)
+        if min(rates) != max(rates) and min(real_rates) != max(real_rates):
+            correlation = statistics.correlation(rates, real_rates)
+    return {"地区": districts, "まとまり": {label: compare(*totals) for label, totals in groups.items()},
+            "全国": {kind: compare(game, reference["全国"][kind]) for kind, game in counts["全国"].items()},
+            "correlation": correlation}
+
+
+def historical_public_representation(repo, appearances, century) -> dict:
+    last_year = max(appearances[SUMMER_KIND], default=0)
+    return public_representation_counts(repo, appearances, century, range(last_year - 9, last_year + 1))
+
+
+def representation_periods(repo, game, century, reference):
+    years = sorted(set(game[SUMMER_KIND]) | set(game[SPRING_KIND]))
+    periods = {"通し": years}
+    if years:
+        for first in range(years[0], years[-1] + 1, PERIOD_YEARS):
+            periods[f"{first}〜{first + PERIOD_YEARS - 1}"] = range(first, first + PERIOD_YEARS)
+    return {period: public_representation(public_representation_counts(repo, game, century, chosen), reference)
+            for period, chosen in periods.items()}
+
+
+def pooled_public_representation(reports):
+    """複数シードは出場件数を合算し、率と標準誤差を再計算する。"""
+    out = {}
+    for period in sorted(set.intersection(*(set(report) for report in reports))) if reports else ():
+        counts, actual = {}, {}
+        for scope in ("地区", "全国"):
+            counts[scope], actual[scope] = {}, {}
+            for label, row in reports[0][period][scope].items():
+                counts[scope][label] = {key: sum(report[period][scope][label][key] for report in reports)
+                                        for key in ("public_entries", "entries")}
+                actual[scope][label] = {key: row[f"actual_{key}"] for key in ("public_entries", "entries")}
+        out[period] = public_representation(counts, actual)
+    return out
+
+
 def actual_metrics(repo, tournaments: int = 10, rank_of=None) -> dict:
     """実際の値（``historical_data``）。ゲームと同じ関数で数える。
 
@@ -671,6 +774,7 @@ def actual_metrics(repo, tournaments: int = 10, rank_of=None) -> dict:
                                   lambda school: repo.team(school).prefecture_code,
                                   newcomer_years[0] if newcomer_years else 0),
     }
+    out["public_representation"] = historical_public_representation(repo, appearances, century)
     if rank_of is not None:
         upsets = UpsetCounter()
         for game in _rows("summer_local_games.csv"):
@@ -863,10 +967,12 @@ class PowerTally:
         finishes.update({year: {cid: dict(s) for cid, s in self.local_finishes[year].items()} for year in game_years})
         appearances, century = actual_appearances()
         game = {SUMMER_KIND: self.entrants["夏"], SPRING_KIND: self.entrants["選抜"]}
+        reference = historical_public_representation(self.repo, appearances, century)
         for kind, by_year in game.items():
             for year, schools in by_year.items():
                 appearances[kind][year] = set(schools)
         return {
+            "public_representation": representation_periods(self.repo, game, self.century, reference),
             "origin": origin_metrics(finishes, game_years, group_of),
             "entry_rates": entry_rates(finishes, game_years, group_of),
             "ownership_gap": ownership_gap(self.april_reputation, self.intake, self.july_strength,
@@ -1033,7 +1139,11 @@ def merge_seeds(powers: list[dict]) -> dict:
         for prefecture, (wins, losses) in (power.get("prefecture_strength") or {}).get("records", {}).items():
             both[prefecture][0] += wins
             both[prefecture][1] += losses
-    return {"prefecture_strength": spread_by_prefecture(both)} if both else {}
+    out = {"prefecture_strength": spread_by_prefecture(both)} if both else {}
+    if all("public_representation" in power.get("turnover", {}) for power in powers):
+        out["turnover"] = {"public_representation": pooled_public_representation(
+            [power["turnover"]["public_representation"] for power in powers])}
+    return out
 
 
 def _pairs(mapping: dict, bands=()) -> str:
@@ -1186,6 +1296,26 @@ def format_power(power: dict, actual: dict | None = None) -> str:
     if power.get("pitch_limit") is not None:
         lines.append(f"  7日間の球数の上限に届いた投手（年度ごとの延べ人数）：{_pairs(power['pitch_limit']) or '0'}")
     lines += format_turnover(power.get("turnover") or {}, (actual or {}).get("turnover") or {})
+    if periods := power.get("turnover", {}).get("public_representation"):
+        lines.append("■ 春夏の甲子園に出た公立（選抜の21世紀枠を除く）")
+        lines.append("  地区別の史実は件数が少ないため、比較は49地区の相関と3つのまとまりを中心に見る。")
+        lines.append("  史実の2018年夏は記念大会で、埼玉・千葉・神奈川・愛知・大阪・兵庫・福岡が各2代表。")
+        for period, report in periods.items():
+            correlation = report["correlation"]
+            lines.append(f"  {period}：49地区の実際との相関 "
+                         + (f"{correlation:.3f}" if correlation is not None else "—"))
+            if period != "通し":
+                continue
+            for scope in ("全国", "まとまり", "地区"):
+                for name, row in report[scope].items():
+                    def rate(key):
+                        value = row[key]
+                        return f"{value:.1%}" if value is not None else "—"
+                    gap = row["standardized_gap"]
+                    lines.append(f"  {name}：ゲーム {rate('public_share')}（{row['entries']}件）"
+                                 f"　実際 {rate('actual_public_share')}（{row['actual_entries']}件）"
+                                 f"　差 {rate('share_difference')}"
+                                 + (f"　ずれ {gap:.2f}" if gap is not None else ""))
     coaches = power.get("coaches") or {}
     if coaches:
         lines.append("■ 監督（実際の値なし）")

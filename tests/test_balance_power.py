@@ -22,6 +22,9 @@ KINDS = {"LOC": "summer_local_qualifier", "KOS": "national_championship", "SEN":
 class FakeRepo:
     """学校IDの頭2文字を都道府県にする架空の学校。X で始まる学校は私立。"""
 
+    competitions = {}
+    schools = {}
+
     def team(self, school_id):
         return SimpleNamespace(prefecture_code=school_id[:2])
 
@@ -278,8 +281,7 @@ class TurnoverTests(unittest.TestCase):
         self.assertEqual(out["origin"]["champion"]["公立"]["実績なし"], 1.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 class PrefectureCorrelationTests(unittest.TestCase):
@@ -332,3 +334,33 @@ class PrefectureCorrelationTests(unittest.TestCase):
         self.assertEqual(40, out["all_years"]["games"])
         self.assertEqual((2026, 2031), (out["all_years"]["first_year"], out["all_years"]["last_year"]))
         self.assertIsNone(out["all_years"]["history_correlation"])
+
+
+class PublicRepresentationTests(unittest.TestCase):
+    def test_qualifier_membership_and_century_selection_apply_to_both_scopes(self):
+        repo = FakeRepo()
+        repo.competitions = {
+            "north": {"competition_type": KINDS["LOC"], "competition_name": "選手権北地区大会",
+                      "prefecture_code": "01", "qualifying_area_id": "north"},
+            "south": {"competition_type": KINDS["LOC"], "competition_name": "選手権南地区大会",
+                      "prefecture_code": "01", "qualifying_area_id": "south"},
+        }
+        repo.area_school_ids = {("2026", "north"): {"01A", "01X"}, ("2026", "south"): {"01B"}}
+        repo.schools = {}
+        appearances = {"夏": {2026: {"01A", "01B"}}, "春": {2026: {"01X", "01B"}}}
+        count = balance_power.public_representation_counts(repo, appearances, {("01B", 2026)}, [2026])
+        self.assertEqual({"public_entries": 1, "entries": 2}, count["地区"]["北地区"])
+        self.assertEqual({"public_entries": 1, "entries": 1}, count["地区"]["南地区"])
+        self.assertEqual({"public_entries": 0, "entries": 1}, count["全国"]["春"])
+        actual = balance_power.public_representation_counts(repo, appearances, set(), [2026])
+        report = balance_power.public_representation(count, actual)
+        self.assertEqual(0.5, report["地区"]["北地区"]["public_share"])
+        self.assertEqual(-0.5, report["全国"]["春"]["share_difference"])
+        self.assertEqual(1.0, report["地区"]["南地区"]["actual_public_share"])
+        pooled = balance_power.pooled_public_representation([{"通し": report}, {"通し": report}])
+        self.assertEqual(6, pooled["通し"]["全国"]["春夏"]["entries"])
+        self.assertEqual(4, pooled["通し"]["全国"]["春夏"]["actual_entries"])
+
+
+if __name__ == "__main__":
+    unittest.main()

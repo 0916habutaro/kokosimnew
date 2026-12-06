@@ -26,6 +26,8 @@ import re
 import statistics
 import subprocess
 
+from .balance_power import pooled_public_representation
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DIR = Path("out")
 ENCODING = "utf-8-sig"          # Excel でそのまま開ける
@@ -47,6 +49,7 @@ CATEGORIES = (
     (("starters",), "投手"), (("pitch_counts",), "投手"), (("composure",), "投手"),
     (("pitcher_shuffle",), "投手"), (("starter_pitches",), "投手"), (("ace",), "投手"), (("pitch_limit",), "投手"),
     (("coaches",), "監督"), (("active_coach_reputation_mean",), "監督"),
+    (("turnover", "public_representation"), "甲子園の公立割合"),
     (("turnover",), "勢力の入れ替わり"),
     (("per_game",), "試合"), (("steal_kinds",), "試合"), (("fielding",), "守備"),
     (("strength_prediction",), "試合"), (("strength_prediction_comparison",), "試合"),
@@ -63,7 +66,7 @@ CATEGORIES = (
     (("spring_regionals",), "大会の方式"), (("autumn_regionals",), "大会の方式"),
 )
 
-CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
+CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園の公立割合", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
                   "采配", "打撃", "選手", "部員", "評判", "連合", "大会の方式", "その他")
 
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
@@ -253,6 +256,8 @@ def unit(path) -> str:
     leaf, parent = path[-1], path[0]
     if leaf in ("high_share_correlation", "member_share_correlation"):
         return ""
+    if leaf in ("entries", "public_entries", "actual_entries", "actual_public_entries") and "public_representation" in path:
+        return "件"
     if leaf == "prefecture_floor_count":
         return "県"
     if leaf == "change_z":
@@ -295,11 +300,21 @@ def actual_values(actual: dict | None) -> dict[str, float]:
 METRIC_COLUMNS = ("区分", "年度", "指標", "名前", "種", "値", "実際", "単位")
 
 
+def pooled_representation_values(reports: dict) -> dict:
+    series = [report.get(POWER_KEY, {}).get("turnover", {}).get("public_representation")
+              for report in reports.values()]
+    if len(series) < 2 or not all(series):
+        return {}
+    pooled = pooled_public_representation(series)
+    return seed_values({POWER_KEY: {"turnover": {"public_representation": pooled}}})
+
+
 def metric_rows(reports: dict, actual: dict | None = None) -> list[dict]:
     """種ごとの値と、種の平均・最小・最大（全部の種にある指標だけ）。実際の値は年をまたぐ指標（通し）に付ける。"""
     per_seed = {str(seed): seed_values(report) for seed, report in reports.items()}
+    pooled = pooled_representation_values(reports)
     real = actual_values(actual)
-    keys = list(dict.fromkeys(key for values in per_seed.values() for key in values))
+    keys = dict.fromkeys([*(key for values in per_seed.values() for key in values), *pooled])
     rows = []
     for year, metric in keys:
         path = metric.split(".")
@@ -310,7 +325,9 @@ def metric_rows(reports: dict, actual: dict | None = None) -> list[dict]:
             if (year, metric) in seed_map:
                 values.append(seed_map[(year, metric)])
                 rows.append({**base, "種": seed, "値": number(seed_map[(year, metric)])})
-        if len(per_seed) > 1 and len(values) == len(per_seed):
+        if len(per_seed) > 1 and (year, metric) in pooled:
+            rows.append({**base, "種": "合算", "値": number(pooled[year, metric])})
+        elif len(per_seed) > 1 and len(values) == len(per_seed):
             for name, value in zip(AGGREGATES, (statistics.mean(values), min(values), max(values))):
                 rows.append({**base, "種": name, "値": number(value)})
     return rows
@@ -394,6 +411,9 @@ def summarize(reports: dict) -> dict[tuple[str, str], tuple[float, float, float]
         values = [v[key] for v in per_seed if key in v]
         if len(values) == len(per_seed):
             out[key] = (statistics.mean(values), min(values), max(values))
+    for key, value in pooled_representation_values(reports).items():
+        _, lo, hi = out.get(key, (value, value, value))
+        out[key] = (value, lo, hi)
     return out
 
 
