@@ -156,11 +156,12 @@ class PopulationTests(unittest.TestCase):
         self.assertAlmostEqual(0.54, self.model.population_factor(2060))
         self.assertEqual(1.0, self.model.population_factor(2020))
 
-    def test_strong_private_schools_hardly_change_and_small_schools_change_most(self):
+    def test_strong_private_schools_also_shrink_and_small_schools_change_most(self):
         strong = self.model.apply_population(30.0, 2030, "private", 2.8) / 30.0
         small = self.model.apply_population(2.0, 2030, "prefectural", -1.5) / 2.0
         middle = self.model.apply_population(10.0, 2030, "prefectural", 0.0) / 10.0
-        self.assertGreater(strong, 0.9)
+        self.assertLess(strong, 0.9)
+        self.assertGreater(strong, middle)
         self.assertLess(small, middle)
         self.assertLess(small, 0.54)
         self.assertEqual(10.0, self.model.apply_population(10.0, 2026, "prefectural", 0.0))

@@ -96,21 +96,23 @@ class CoachIntakeTests(unittest.TestCase):
         f = books(80)
         book = f[1]
         annual(f, 2027)
-        self.assertEqual(-0.25, book.intake_for('FAKE-B', 2027)[2])
+        self.assertEqual(coach_z(50, 60), book.intake_for('FAKE-B', 2027)[2])
         book.coaches['C-FAKE-A'] = replace(book.coaches['C-FAKE-A'], reputation=20)
         annual(f, 2028)
-        self.assertEqual(-0.25, book.intake_for('FAKE-B', 2027)[2])
-        self.assertEqual(('C-FAKE-B', 50, 0.25), book.intake_for('FAKE-B', 2028))
+        self.assertEqual(coach_z(50, 60), book.intake_for('FAKE-B', 2027)[2])
+        self.assertEqual(('C-FAKE-B', 50, coach_z(50, 40)), book.intake_for('FAKE-B', 2028))
         self.assertAlmostEqual(0, sum(book.intake_for(sid, 2028)[2] for sid in f[0].schools))
 
     def test_coach_effect_respects_the_cap_and_uses_the_fractional_mean(self):
         f = books(100)
         book = f[1]
-        book.coaches['C-FAKE-B'] = replace(book.coaches['C-FAKE-B'], reputation=23)
+        book.coaches['C-FAKE-B'] = replace(book.coaches['C-FAKE-B'], reputation=1)
+        book.coaches['C-FAKE-C'] = replace(book.coaches['C-FAKE-C'], reputation=40)
         annual(f, 2027)
-        self.assertEqual(0.9, book.intake_for('FAKE-A', 2027)[2])
-        self.assertEqual(-0.866667, book.intake_for('FAKE-B', 2027)[2])
-        self.assertEqual(-0.191667, book.intake_for('FAKE-C', 2027)[2])
+        mean = (100 + 1 + 40) / 3
+        self.assertEqual(_INTAKE['max_abs_z'], book.intake_for('FAKE-A', 2027)[2])
+        self.assertEqual(coach_z(1, mean), book.intake_for('FAKE-B', 2027)[2])
+        self.assertEqual(coach_z(40, mean), book.intake_for('FAKE-C', 2027)[2])
 
     def test_initial_players_and_random_cohort_are_unchanged(self):
         f, control = books(80), books(80, zero=True)

@@ -63,8 +63,10 @@ class CoachReputationTests(unittest.TestCase):
         self.assertLess(targets[1], targets[2])
 
     def test_match_signal_is_shrunk_and_does_not_reward_game_count_at_equal_win_rate(self):
-        for wins, losses, expected in ((20, 0, moved(50, 50 + 25 * 20 / 30)), (0, 20, moved(50, 50 - 25 * 20 / 30)),
-                                       (1, 1, 50), (100, 100, 50)):
+        config = self.ratings.config
+        for wins, losses in ((20, 0), (0, 20), (1, 1), (100, 100)):
+            signal = (wins - losses) / (wins + losses + config['match_prior_games'])
+            expected = moved(50, config['neutral'] + config['match_target_span'] * signal)
             with self.subTest(wins=wins, losses=losses):
                 _, book = fixture()
                 r = book.annual_reputation
