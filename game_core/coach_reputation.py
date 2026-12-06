@@ -51,9 +51,11 @@ class CoachReputation:
         values = [c[k] for k in scalars] + list(c['national_finish_targets'].values()) + list(c['championship_targets'].values())
         if (any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
                 or type(c['enabled']) is not bool or c['first_update_year'] != 2027
-                or (c['minimum'], c['neutral'], c['maximum']) != (1, 50, 100)
+                or (c['minimum'], c['maximum']) != (1, 100)
+                or not c['minimum'] < c['neutral'] < c['maximum']
                 or not 0 < c['response'] <= 1 or c['match_prior_games'] <= 0
-                or not 0 <= c['match_target_span'] <= c['maximum'] - c['neutral']
+                or not 0 <= c['match_target_span'] <= min(
+                    c['neutral'] - c['minimum'], c['maximum'] - c['neutral'])
                 or type(c['max_annual_change']) is not int or not 0 <= c['max_annual_change'] < c['maximum']
                 or any(not c['neutral'] <= v <= c['maximum'] for v in [c['national_appearance_target'],
                     *c['national_finish_targets'].values(), *c['championship_targets'].values()])):
