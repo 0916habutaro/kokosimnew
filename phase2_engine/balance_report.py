@@ -2247,7 +2247,8 @@ def average(reports: list[dict]) -> dict:
     if powers:
         out[POWER_KEY] = merge(powers)
         pooled = merge_seeds(powers)
-        out[POWER_KEY].get("turnover", {}).update(pooled.pop("turnover", {}))
+        if "turnover" in pooled:
+            out[POWER_KEY].setdefault("turnover", {}).update(pooled.pop("turnover"))
         out[POWER_KEY].update(pooled)
     return out
 

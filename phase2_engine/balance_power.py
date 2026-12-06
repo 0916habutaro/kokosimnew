@@ -1298,6 +1298,8 @@ def format_power(power: dict, actual: dict | None = None) -> str:
     lines += format_turnover(power.get("turnover") or {}, (actual or {}).get("turnover") or {})
     if periods := power.get("turnover", {}).get("public_representation"):
         lines.append("■ 春夏の甲子園に出た公立（選抜の21世紀枠を除く）")
+        lines.append("  地区別の史実は件数が少ないため、比較は49地区の相関と3つのまとまりを中心に見る。")
+        lines.append("  史実の2018年夏は記念大会で、埼玉・千葉・神奈川・愛知・大阪・兵庫・福岡が各2代表。")
         for period, report in periods.items():
             correlation = report["correlation"]
             lines.append(f"  {period}：49地区の実際との相関 "
