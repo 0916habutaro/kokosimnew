@@ -29,8 +29,8 @@ def read_csv(path: Path) -> list[dict]:
 
 def batter(pid, name, order, position, **stats):
     base = {key: 0 for key in (
-        "at_bats", "hits", "doubles", "triples", "home_runs", "rbi", "walks", "hit_by_pitch",
-        "strikeouts", "stolen_bases", "sacrifice_bunts")}
+        "plate_appearances", "at_bats", "hits", "doubles", "triples", "home_runs", "rbi", "walks",
+        "hit_by_pitch", "strikeouts", "stolen_bases", "sacrifice_bunts", "sacrifice_flies")}
     return {"player_id": pid, "name": name, "batting_order": order, "position": position, **base, **stats}
 
 
@@ -56,14 +56,19 @@ class PlayerMatchRowsTests(unittest.TestCase):
             "lineup_changes": [
                 {"school_id": team, "inning": 7, "half": "裏", "reason": "pinch_hitter",
                  "incoming": {"player_id": "P3", "name": "架空 三郎"}, "batting_changes": []},
+                {"school_id": team, "inning": 8, "half": "裏", "reason": "pinch_runner",
+                 "incoming": {"player_id": "P5", "name": "架空 五郎"}, "batting_changes": []},
                 {"school_id": team, "inning": 8, "half": "表", "reason": None, "incoming": None,
                  "batting_changes": [], "pitcher_change": {
                      "outgoing": {"player_id": "P2"}, "incoming": {"player_id": "P4", "name": "架空 四郎"}}},
             ],
             "batting": {team: [
-                batter("P1", "架空 一郎", 1, "遊→二", at_bats=4, hits=2, doubles=1, walks=1, hit_by_pitch=1),
+                batter("P1", "架空 一郎", 1, "遊→二", plate_appearances=6, at_bats=4, hits=2, doubles=1,
+                       walks=1, hit_by_pitch=1),
                 batter("P2", "架空 二郎", 2, "投"),            # 打席に立たなかった投手
-                batter("P3", "架空 三郎", 2, "守備出場なし", at_bats=1, strikeouts=1),
+                batter("P3", "架空 三郎", 2, "守備出場なし", plate_appearances=1, at_bats=1, strikeouts=1),
+                batter("P5", "架空 五郎", 3, "守備出場なし", stolen_bases=1),   # 代走で盗塁（打席なし）
+                batter("P6", "架空 六郎", 4, "一", plate_appearances=1, sacrifice_flies=1, rbi=1),  # 犠飛だけ
             ]},
             "pitching": {team: [
                 pitcher("P2", "架空 二郎", 21, pitches=98, walks=2, hit_batters=1, strikeouts=6,
@@ -77,7 +82,7 @@ class PlayerMatchRowsTests(unittest.TestCase):
         rows = ai_export.player_match_rows(
             self.view(), "T1", players, {("T1", "P4"): "勝"}, year=2026, competition_id="C1")
         by_id = {row["player_id"]: row for row in rows}
-        self.assertEqual(["P1", "P2", "P3", "P4"], [row["player_id"] for row in rows])
+        self.assertEqual(["P1", "P2", "P3", "P5", "P6", "P4"], [row["player_id"] for row in rows])
         self.assertTrue(all(row["match_id"] == "M1" and row["school_id"] == "T1" for row in rows))
         one = by_id["P1"]
         self.assertEqual(("先発", "", "遊→二", 3), (one["出場"], one["途中出場の回"], one["守備位置"], one["学年"]))
@@ -93,11 +98,56 @@ class PlayerMatchRowsTests(unittest.TestCase):
         self.assertEqual(("途中出場", "8回表", "2", "勝"),
                          (four["出場"], four["途中出場の回"], four["投球回"], four["勝敗"]))
         self.assertIsNone(four["打順"])
+        five = by_id["P5"]
+        self.assertEqual(("代走", "8回裏", 1), (five["出場"], five["途中出場の回"], five["盗塁"]))
+        self.assertNotIn("打数", five)
+        six = by_id["P6"]
+        self.assertEqual((0, 1), (six["打数"], six["打点"]))      # 犠飛だけでも打点を出す
+        self.assertNotIn("盗塁", by_id["P4"])                    # 打者の記録のない投手は空欄
 
     def test_every_row_uses_only_defined_columns(self):
         names = {name for name, _ in ai_export.player_match_table().columns}
         for row in ai_export.player_match_rows(self.view(), "T1", {}, {}, year=2026, competition_id="C1"):
             self.assertLessEqual(set(row), names)
+
+
+class CompetitionRulesTests(unittest.TestCase):
+    """大会の出力の決まり（ゲームの状態を変えない・数え方・記録の少ない試合の印）。"""
+
+    def export(self, **attrs):
+        export = ai_export.CompetitionExport.__new__(ai_export.CompetitionExport)
+        export.__dict__.update(attrs)
+        return export
+
+    def test_unfixed_bench_is_not_chosen(self):
+        calls = []
+        data = SimpleNamespace(_players=lambda season, cid, team: calls.append(team) or {"P1": "選手"})
+        season = SimpleNamespace(bench_members={"C1:T1": ("P1",)})
+        export = self.export(data=data, season=season, cid="C1")
+        self.assertEqual({"P1": "選手"}, export.fixed_bench("T1"))
+        self.assertIsNone(export.fixed_bench("T2"))             # まだ決まっていない学校は読まない
+        self.assertEqual(["T1"], calls)
+
+    def test_appearances_count_main_entries_only(self):
+        data = SimpleNamespace(_series_year=lambda cid, year: year, actual_koshien={})
+        export = self.export(data=data, cid="C1", year=2028,
+                             main=SimpleNamespace(entrant_school_ids=("T1",)))
+        history = {"T1": {"appear": {2026}}, "T2": {"appear": {2027}}}
+        self.assertEqual((None, 2, 2026), export._appearances("T1", "", history))
+        # 予選だけで敗れたチームは今回を数えない（前回の本大会は残る）
+        self.assertEqual((None, 1, 2027), export._appearances("T2", "", history))
+        self.assertEqual((None, 0, None), export._appearances("T3", "", history))
+
+    def test_detail_label_uses_stats_not_record_presence(self):
+        done = SimpleNamespace(team1_score=None)
+        empty = {"has_detail": True, "team1_id": "T1", "team2_id": "T2",
+                 "batting": {"T1": [], "T2": []}, "pitching": {"T1": [], "T2": []}}
+        self.assertEqual("勝敗のみ", ai_export._detail_label(True, empty, done))
+        self.assertEqual("勝敗のみ", ai_export._detail_label(True, None, done))
+        self.assertEqual("得点のみ", ai_export._detail_label(True, empty, SimpleNamespace(team1_score=3)))
+        full = {**empty, "batting": {"T1": [{"player_id": "P1"}], "T2": []}}
+        self.assertEqual("", ai_export._detail_label(True, full, done))
+        self.assertEqual("", ai_export._detail_label(False, None, done))
 
 
 class WriteExportTests(unittest.TestCase):

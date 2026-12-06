@@ -149,8 +149,9 @@ def entrant_table() -> Table:
         ("初戦の相手 school_id", "この大会の最初の試合の相手"),
         ("初戦の相手", "最初の試合の相手の校名"),
         ("通算出場回数（実際）", "甲子園（夏・選抜）だけ。ゲーム開始前の実際の出場回数（夏は第107回、選抜は第98回まで）"),
-        ("通算出場回数（ゲーム内）", "ゲームの中での出場回数（今回を含む）。甲子園は実際＋ゲーム内が「〇回目」"),
-        ("前回の出場年度", "前にこの大会に出た年度（実際の記録も含む）。初めてなら空欄"),
+        ("通算出場回数（ゲーム内）", "ゲームの中でこの大会の本大会に出た回数（今回も本大会に出たなら今回を含む。"
+         "予選だけで敗れた回は数えない）。甲子園は実際＋ゲーム内が「〇回目」"),
+        ("前回の出場年度", "前にこの大会の本大会に出た年度（実際の記録も含む）。初めてなら空欄"),
         ("最終成績", "この大会の成績（優勝・準優勝・ベスト4・3回戦敗退など。途中なら「勝ち残り」）"),
     ])
 
@@ -203,7 +204,7 @@ def player_match_table() -> Table:
         ("出場", "先発・代打・代走・守備固め・途中出場（投手交代など）"),
         ("途中出場の回", "途中出場した回（「7回表」）"),
         ("守備位置", "守った位置の移り変わり（「遊→二」）。守備に就かなければ空欄"),
-        ("打数", "打者の成績（打席に立たなかった選手は空欄）"),
+        ("打数", "打者の成績（打席に立たなかった選手は空欄。盗塁は打席がなくても出す）"),
         ("安打", ""), ("二塁打", ""), ("三塁打", ""), ("本塁打", ""), ("打点", ""),
         ("四死球", "四球＋死球"), ("三振", ""), ("盗塁", ""),
         ("投球回", "投手の成績（投げなかった選手は空欄）。「5 1/3」のように"),
@@ -259,7 +260,8 @@ def player_ability_table(bands) -> Table:
         ("プロ注目の理由", "入学時の有望選手、またはS段階の主な能力（「・」区切り）"),
         ("怪我", "その時点で怪我をしていれば重さ"),
         ("復帰予定日", "怪我から戻る見込みの日"),
-        ("この大会のベンチ入り", "この大会の登録メンバー（20人まで）なら「有」"),
+        ("この大会のベンチ入り", "この大会の登録メンバー（20人まで）なら「有」、外れたら「無」。"
+         "まだ決まっていない学校（その学校の最初の試合の前）は空欄"),
         ("引退", "その時点で引退している3年生なら「有」（夏の大会のあと）"),
     ])
 
@@ -387,7 +389,10 @@ class CompetitionExport:
         return rows
 
     def _appearances(self, team: str, kind: str, history: dict) -> tuple:
-        """(実際の出場回数, ゲーム内の出場回数（今回を含む）, 前回の出場年度)。"""
+        """(実際の出場回数, ゲーム内の本大会の出場回数, 前回の出場年度)。
+
+        過去の回数（``_appearance_history``）は本大会の出場校だけを数えるので、今回も本大会に
+        出たチームだけ足す（予選だけで敗れたチームは足さない）。"""
         data = self.data
         this_year = data._series_year(self.cid, self.year)
         game_years = {y for y in history.get(team, {}).get("appear", ()) if y < this_year}
@@ -398,7 +403,8 @@ class CompetitionExport:
         before = [y for y in game_years | actual_years if y < this_year]
         # 選抜は回数を暦の年で数える（3月の大会）。年度に直す
         shift = this_year - self.year
-        return actual_count, len(game_years) + 1, (max(before) - shift) if before else None
+        main = self.main is not None and team in self.main.entrant_school_ids
+        return actual_count, len(game_years) + int(main), (max(before) - shift) if before else None
 
     def _route(self, team: str, results: dict, basis: dict, group: str) -> str:
         """出場の経緯。この大会の予選に出たチームは「予選（ブロック）から」、全国・地区大会は同じ年度の
@@ -480,7 +486,7 @@ class CompetitionExport:
     def player_match_rows(self, details: dict) -> list[dict]:
         rows = []
         for match_id, view in details.items():
-            if not view.get("has_detail"):
+            if not _has_player_stats(view):
                 continue
             decided = {
                 (v["school_id"], v["player_id"]): label
@@ -497,9 +503,19 @@ class CompetitionExport:
         """選手ID → 選手（学年を出すのに使う。試合の画面と同じ名簿から）。"""
         data = self.data
         if self.live:
-            return data._players(self.season, self.cid, team) or data._union_roster_players(
-                self.year, self.cid, team)
+            return self.fixed_bench(team) or data._union_roster_players(self.year, self.cid, team)
         return data._union_roster_players(self.year, self.cid, team)
+
+    def fixed_bench(self, team: str) -> dict | None:
+        """確定済みのベンチ入り（選手ID → 選手）。まだ決まっていなければ None。
+
+        出場メンバーを読む入口（``GameScreenData._players``）は、ベンチ入りが決まっていないと
+        その日の能力で選んで年度の状態に保存する。書き出しでゲームを変えないよう、保存済みの
+        学校だけ読む（学校の詳細の ``_bench_info`` と同じ）。"""
+        saved = getattr(self.season, "bench_members", None) or {}
+        if f"{self.cid}:{team}" not in saved:
+            return None
+        return self.data._players(self.season, self.cid, team)
 
     # -- 今の年度の戦力・能力 --
 
@@ -566,9 +582,13 @@ class CompetitionExport:
         rosters = getattr(data.state, "rosters", None)
         if rosters is None:
             return []
-        bench = {}
+        bench, unknown = {}, set()
         for team in self.teams:
-            bench.update(data._players(self.season, self.cid, team))
+            fixed = self.fixed_bench(team)
+            if fixed is None:
+                unknown.update(self.members_of(team))
+            else:
+                bench.update(fixed)
         rows_by_school: dict[str, list] = {}
         for sid in self.schools():
             players = {p.player_id: p for p in members.get(sid, ())}
@@ -602,7 +622,7 @@ class CompetitionExport:
                         for reason in ranked.get("reasons") or ()),
                     "怪我": injury["label"] if injury else "",
                     "復帰予定日": injury["return_date"] if injury else "",
-                    "この大会のベンチ入り": player.player_id in bench,
+                    "この大会のベンチ入り": "" if sid in unknown else ("有" if player.player_id in bench else "無"),
                     "引退": player.player_id not in current,
                 }
                 for item in ability_rows(values, player.primary_position, bands):
@@ -706,8 +726,10 @@ def player_match_rows(view: dict, team: str, players: dict, decided: dict, *,
                 "打数": bat["at_bats"], "安打": bat["hits"], "二塁打": bat["doubles"],
                 "三塁打": bat["triples"], "本塁打": bat["home_runs"], "打点": bat["rbi"],
                 "四死球": bat["walks"] + bat["hit_by_pitch"], "三振": bat["strikeouts"],
-                "盗塁": bat["stolen_bases"],
             })
+        if bat is not None:
+            # 盗塁は打席と別（代走の盗塁も出す）
+            row["盗塁"] = bat["stolen_bases"]
         if pitch is not None and (pitch.get("outs") or pitch.get("batters_faced")):
             row.update({
                 "投球回": pitch["innings"], "球数": pitch["pitches"], "被安打": pitch["hits_allowed"],
@@ -719,14 +741,26 @@ def player_match_rows(view: dict, team: str, players: dict, decided: dict, *,
 
 
 def _detail_label(done: bool, view, row) -> str:
-    """試合結果の「詳細」：個人成績のない試合は「得点のみ」、得点もなければ「勝敗のみ」。"""
-    if not done or (view or {}).get("has_detail"):
+    """試合結果の「詳細」：個人成績のない試合は「得点のみ」、得点もなければ「勝敗のみ」。
+
+    履歴の記録があるか（``has_detail``）ではなく、実際に読めた個人成績・得点で決める
+    （セーブの前後で同じ印になる）。"""
+    if not done or _has_player_stats(view):
         return ""
     return "得点のみ" if row.team1_score is not None else "勝敗のみ"
 
 
+def _has_player_stats(view) -> bool:
+    return any((view or {}).get(table, {}).get(team) for table in ("batting", "pitching")
+               for team in ((view or {}).get("team1_id"), (view or {}).get("team2_id")))
+
+
 def _came_to_bat(stat: dict) -> bool:
-    return any(int(stat.get(key) or 0) for key in ("at_bats", "walks", "hit_by_pitch", "sacrifice_bunts"))
+    """打席に立ったか。打席数があればそれで、なければ打数・四死球・犠打・犠飛で見る。"""
+    if stat.get("plate_appearances") is not None:
+        return int(stat["plate_appearances"]) > 0
+    return any(int(stat.get(key) or 0) for key in (
+        "at_bats", "walks", "hit_by_pitch", "sacrifice_bunts", "sacrifice_flies"))
 
 
 def school_rank(value, config: dict) -> str:

@@ -760,7 +760,7 @@ def match_detail(row: dict, detail: dict | None, names, players, *, school_year=
                     "at_bats", "hits", "runs", "rbi", "home_runs",
                     "walks", "strikeouts", "stolen_bases", "grounded_into_double_plays",
                     "caught_stealing", "picked_off", "sacrifice_bunts", "passed_balls", "errors",
-                    "doubles", "triples", "hit_by_pitch",
+                    "doubles", "triples", "hit_by_pitch", "plate_appearances", "sacrifice_flies",
                 )},
             }
             for stat in detail.get("batter_stats") or ()
