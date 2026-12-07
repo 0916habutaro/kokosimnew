@@ -22,7 +22,12 @@ from pathlib import Path
 import re
 
 from .competition_snapshots import ability_bytes, is_prefectural, single_prefecture_regions
+from .competition_records import NATIONAL as NATIONAL_CATEGORIES
+from .school_year import school_year_of
+from .screen import player_records
+from .screen.coach_views import RECORD_CATEGORIES as COACH_RECORD_LABELS
 from .screen.ability_rankings import player_summary
+from .screen.coach_views import ABILITY_LABELS as COACH_ABILITY_LABELS
 from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
 from .screen.data import BASIS_LABELS
 from .screen.koshien_records import actual_history
@@ -271,6 +276,52 @@ def player_ability_table(bands) -> Table:
         ("復帰予定日", "怪我から戻る見込みの日"),
         ("この大会のベンチ入り", "この大会の登録メンバー（20人まで）なら「有」、外れたら「無」。"
          "まだ決まっていない学校（その学校の最初の試合の前）は空欄"),
+    ])
+
+
+def player_stat_table() -> Table:
+    return Table("選手成績", "1行＝1選手×1大会（その大会の公式戦の合計。記録の画面の「個人の記録」と同じ集計）", [
+        ("year", "年度"),
+        ("competition_id", "大会のID"),
+        ("大会名", "大会の名前"),
+        ("school_id", "選手の学校のID（連合チームの選手は自分の学校）"),
+        ("学校名", "選手の学校の名前"),
+        ("player_id", "選手のID"),
+        ("選手名", "選手の名前"),
+        ("学年", "その年度の学年"),
+        ("試合数", "出場した試合の数（打撃か投球の記録がある試合）"),
+        ("打席", "打席の数"),
+        ("打数", "打数"),
+        ("安打", "安打"),
+        ("打率", "安打÷打数（打数がなければ空欄）"),
+        ("本塁打", "本塁打"),
+        ("打点", "打点"),
+        ("盗塁", "盗塁"),
+        ("登板数", "投手として投げた試合の数（投げていなければ空欄）"),
+        ("投球回", "投球回（「5 2/3」は5回と3分の2）"),
+        ("勝利", "勝利投手になった数"),
+        ("奪三振", "奪三振"),
+        ("自責点", "自責点"),
+        ("防御率", "自責点×9÷投球回（投球回がなければ空欄）"),
+    ])
+
+
+def coach_table() -> Table:
+    return Table("監督履歴", "1行＝1監督×1在任期間（監督の画面の「在任」と同じ）", [
+        ("coach_id", "監督のID"),
+        ("監督名", "監督の名前（架空）"),
+        ("school_id", "在任した学校のID"),
+        ("学校名", "在任した学校の名前"),
+        ("着任日", "着任した日（ゲーム開始前から在任の監督は設定上の日）"),
+        ("退任日", "離れた日（この日から次の監督。在任中は空欄）"),
+        ("着任年度", "着任した年度"),
+        ("退任年度", "最後に在任した日の年度（在任中は空欄）"),
+        ("在任年数", "在任の年数"),
+        ("状態", "現任・異動・退任"),
+        ("在任中の甲子園出場回数", "この在任期間に指揮した甲子園（春・夏）の出場回数。ゲーム開始後だけ数える"),
+        ("在任中の甲子園の最高成績", "この在任期間に指揮した甲子園のいちばん良い成績（「夏の甲子園 ベスト4」など）"),
+        ("在任中の優勝", "この在任期間に指揮して優勝した大会（「・」区切り。大会名と年度）"),
+        *((label, f"監督の能力（今の値。1〜100）。{description}") for _, label, description in COACH_ABILITY_LABELS),
     ])
 
 
@@ -624,21 +675,48 @@ class CompetitionExport:
             rows.append(row)
         return rows
 
+    # -- 監督 --
+
+    def coach_ids(self) -> list[str]:
+        """出場校の監督（大会開始時の値があればその監督、なければ今の監督）。"""
+        book = getattr(self.data.state, "coaches", None)
+        schools = self.snapshot["schools"] if self.snapshot else {}
+        out = []
+        for sid in self.schools():
+            coach_id = (schools.get(sid) or {}).get("coach_id")
+            if not coach_id and book is not None:
+                coach = book.for_school(sid, on=self.today)
+                coach_id = coach.coach_id if coach is not None else None
+            if coach_id and coach_id not in out:
+                out.append(coach_id)
+        return out
+
+    def coach_rows(self) -> list[dict]:
+        if getattr(self.data.state, "coaches", None) is None:
+            self.notes.append("監督履歴.csv：このセーブには監督の記録がないので出していない")
+            return []
+        return coach_rows(self.data, self.coach_ids())
+
     # -- まとめ --
 
     def tables(self, bands) -> list[Table]:
         details = self.details()
         out = [
             school_master_table(), entrant_table(), match_table(), player_match_table(),
-            school_strength_table(), player_ability_table(bands),
+            school_strength_table(), player_ability_table(bands), player_stat_table(), coach_table(),
         ]
-        master, entrants, matches, players, strength, abilities = out
+        master, entrants, matches, players, strength, abilities, stats, coaches = out
         master.rows = self.master_rows()
         entrants.rows = self.entrant_rows()
         matches.rows = self.match_rows(details)
         players.rows = self.player_match_rows(details)
         strength.rows = self.strength_rows()
         abilities.rows = self.player_ability_rows(bands)
+        order = {sid: index for index, sid in enumerate(self.schools())}
+        stats.rows = sorted(
+            player_stat_rows(self.data, years={self.year}, competition_id=self.cid),
+            key=lambda row: (order.get(row["school_id"], len(order)), -row["試合数"], row["player_id"]))
+        coaches.rows = self.coach_rows()
         if not self.snapshot:
             self.notes.append(
                 "学校戦力.csv・選手能力.csv：この大会が始まるときの値を残していないので出していない"
@@ -733,6 +811,94 @@ def player_match_rows(view: dict, team: str, players: dict, decided: dict, *,
                 "失点": pitch["runs_allowed"], "自責点": pitch["earned_runs"],
             })
         rows.append(row)
+    return rows
+
+
+def school_year_of_day(day: str) -> int:
+    from datetime import date
+
+    return school_year_of(date.fromisoformat(day))
+
+
+def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=None) -> list[dict]:
+    """選手成績.csv の行（記録の画面の個人の記録の集計 ``player_tallies`` から。1選手×1大会）。"""
+    tallies = data.player_tallies()
+    lookup = data._roster_lookup()
+    totals: dict[tuple, dict] = {}
+    for year, tally in sorted(tallies.items()):
+        if years is not None and year not in years:
+            continue
+        parsed = tally.parsed()
+        for kind, names in (("batters", player_records.BATTING), ("pitchers", player_records.PITCHING)):
+            for y, cid, school, player, values in parsed[kind]:
+                if (competition_id and cid != competition_id) or (school_ok is not None and not school_ok(school)):
+                    continue
+                entry = totals.setdefault((y, cid, school, player), {"grade": tally.grades.get(f"{y}|{player}")})
+                entry[kind] = dict(zip(names, values))
+    rows = []
+    for (year, cid, school, player), entry in totals.items():
+        bat, pitch = entry.get("batters"), entry.get("pitchers")
+        # 3月に始まる大会だけに出た年度は、まだその年度の名簿がない（前の年度の名簿で引く）
+        name = lookup.name(year, school, player) or lookup.name(year - 1, school, player)
+        row = {
+            "year": year, "competition_id": cid, "大会名": data.competition_display_name(year, cid),
+            "school_id": school, "学校名": data.names(school), "player_id": player, "選手名": name,
+            "学年": entry["grade"],
+            "試合数": max((bat or {}).get("games", 0), (pitch or {}).get("games", 0)),
+        }
+        if bat is not None:
+            average = player_records.category_value("average", bat)
+            row.update({
+                "打席": bat["plate_appearances"], "打数": bat["at_bats"], "安打": bat["hits"],
+                "打率": player_records.average_label(average) if average is not None else "",
+                "本塁打": bat["home_runs"], "打点": bat["rbi"], "盗塁": bat["stolen_bases"],
+            })
+        if pitch is not None and pitch["games"]:
+            era = player_records.category_value("era", pitch)
+            row.update({
+                "登板数": pitch["games"], "投球回": player_records.innings_label(pitch["outs_recorded"]),
+                "勝利": pitch["wins"], "奪三振": pitch["strikeouts"], "自責点": pitch["earned_runs"],
+                "防御率": player_records.era_label(era) if era is not None else "",
+            })
+        rows.append(row)
+    return rows
+
+
+def coach_rows(data, coach_ids) -> list[dict]:
+    """監督履歴.csv の行（監督の画面と同じ在任期間・大会の記録。``GameScreenData.coach_tenures``）。"""
+    labels = dict(COACH_RECORD_LABELS)
+    rows = []
+    for coach_id, person in data.coach_tenures(coach_ids).items():
+        records = person["tournament_record"]["records"]
+        abilities = {item["label"]: item["value"] for item in person["abilities"]}
+        for period in person["periods"]:
+            start, end = period["start_date"], period["end_date"] or "9999"
+
+            def within(day, period=period, start=start, end=end):
+                return bool(day) and start <= day < end
+
+            mine = [r for r in records if r["school_id"] == period["school_id"]]
+            koshien = [r for r in mine if r["category"] in NATIONAL_CATEGORIES]
+            appeared = {(r["year"], r["competition_id"]) for r in koshien
+                        if r["appearance"] and within(r["first_game_date"])}
+            finished = [r for r in mine if r["personal_finish"] and within(r["decision_date"])]
+            best = max((r for r in finished if r["category"] in NATIONAL_CATEGORIES),
+                       key=lambda r: r["depth"], default=None)
+            titles = [r["competition_name"] or f"{r['year']}年度{labels.get(r['category'], '')}"
+                      for r in finished if r["personal_finish"] == "優勝"]
+            rows.append({
+                "coach_id": coach_id, "監督名": person["name"],
+                "school_id": period["school_id"], "学校名": period["current_school_name"],
+                "着任日": period["start_date"], "退任日": period["end_date"] or "",
+                "着任年度": school_year_of_day(period["start_date"]),
+                "退任年度": school_year_of_day(period["last_day"]) if period.get("last_day") else None,
+                "在任年数": period["tenure_years"], "状態": period["status"],
+                "在任中の甲子園出場回数": len(appeared),
+                "在任中の甲子園の最高成績":
+                    f"{labels[best['category']]} {best['personal_finish']}" if best is not None else "",
+                "在任中の優勝": "・".join(titles),
+                **abilities,
+            })
     return rows
 
 

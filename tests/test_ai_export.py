@@ -16,6 +16,7 @@ from unittest import mock
 
 from phase2_engine import DataRepository, LiveGameService
 from phase2_engine import ai_export
+from phase2_engine.screen import player_records
 from phase2_engine.screen.app import ScreenApi
 from phase2_engine.screen.data import GameScreenData
 
@@ -187,6 +188,93 @@ class WriteExportTests(unittest.TestCase):
             self.assertEqual([], list(Path(tmp).iterdir()))
 
 
+class PlayerStatRowsTests(unittest.TestCase):
+    """選手成績.csv：記録の画面の個人の記録の集計から、1選手×1大会の行。"""
+
+    def data(self):
+        tally = player_records.PlayerTally(year=2026)
+        # 打撃：試合・打席・打数・安打・本塁打・打点・盗塁 ／ 投手：試合・アウト・自責点・奪三振・勝利
+        tally.batters = {"2026|C1|S1|P1": [3, 12, 10, 4, 1, 3, 2], "2026|C1|S1|P2": [2, 5, 0, 0, 0, 0, 0],
+                         "2026|C2|S1|P1": [1, 4, 4, 1, 0, 0, 0], "2026|C1|S2|P9": [1, 3, 3, 0, 0, 0, 0]}
+        tally.pitchers = {"2026|C1|S1|P2": [2, 26, 3, 9, 1], "2026|C1|S1|P3": [1, 2, 0, 1, 0]}
+        tally.grades = {"2026|P1": 3, "2026|P2": 2}
+        names = {(2026, "S1", "P1"): "架空 一郎", (2026, "S1", "P2"): "架空 二郎", (2025, "S1", "P3"): "架空 三郎"}
+        lookup = SimpleNamespace(name=lambda year, school, player: names.get((year, school, player), ""))
+        return SimpleNamespace(
+            player_tallies=lambda: {2026: tally}, _roster_lookup=lambda: lookup,
+            competition_display_name=lambda year, cid: f"架空大会{cid}", names=lambda sid: f"架空高{sid}")
+
+    def test_one_row_per_player_and_competition(self):
+        rows = ai_export.player_stat_rows(self.data(), years={2026}, competition_id="C1",
+                                          school_ok=lambda sid: sid == "S1")
+        rows = {row["player_id"]: row for row in rows}
+        self.assertEqual({"P1", "P2", "P3"}, set(rows))                 # ほかの大会・学校は入れない
+        one = rows["P1"]
+        self.assertEqual((2026, "C1", "架空大会C1", "S1", "架空高S1", "架空 一郎", 3, 3),
+                         (one["year"], one["competition_id"], one["大会名"], one["school_id"], one["学校名"],
+                          one["選手名"], one["学年"], one["試合数"]))
+        self.assertEqual((12, 10, 4, ".400", 1, 3, 2), tuple(one[k] for k in (
+            "打席", "打数", "安打", "打率", "本塁打", "打点", "盗塁")))
+        self.assertNotIn("登板数", one)                                  # 投げていない
+        two = rows["P2"]
+        self.assertEqual(("", 2, "8 2/3", 1, 9, 3, "3.12"), tuple(two[k] for k in (
+            "打率", "登板数", "投球回", "勝利", "奪三振", "自責点", "防御率")))
+        # 投げただけの選手（打撃の記録なし）。名簿は前の年度から引く（3月の大会）
+        three = rows["P3"]
+        self.assertEqual(("架空 三郎", None, 1, "0 2/3", "0.00"), (
+            three["選手名"], three["学年"], three["試合数"], three["投球回"], three["防御率"]))
+        self.assertNotIn("打数", three)
+
+    def test_all_competitions_of_a_school(self):
+        rows = ai_export.player_stat_rows(self.data(), school_ok=lambda sid: sid == "S1")
+        self.assertEqual({("C1", "P1"), ("C1", "P2"), ("C1", "P3"), ("C2", "P1")},
+                         {(row["competition_id"], row["player_id"]) for row in rows})
+
+
+class CoachRowsTests(unittest.TestCase):
+    """監督履歴.csv：監督の画面と同じ在任期間・大会の記録から、1監督×1在任期間の行。"""
+
+    def test_rows_per_tenure(self):
+        def record(year, cid, school, category, *, appearance=False, finish=None, depth=0, day="2026-08-10"):
+            return {"year": year, "competition_id": cid, "school_id": school, "category": category,
+                    "competition_name": f"架空大会{cid}", "appearance": appearance, "personal_finish": finish,
+                    "depth": depth, "first_game_date": day, "decision_date": day}
+
+        person = {
+            "name": "架空 監督",
+            "abilities": [{"label": label, "value": 50 + index}
+                          for index, (_, label, _) in enumerate(ai_export.COACH_ABILITY_LABELS)],
+            "periods": [
+                {"school_id": "S1", "current_school_name": "架空高", "start_date": "2020-04-01",
+                 "end_date": "2027-04-01", "last_day": "2027-03-31", "tenure_years": 7, "status": "異動"},
+                {"school_id": "S2", "current_school_name": "架空第二", "start_date": "2027-04-01",
+                 "end_date": None, "tenure_years": 1, "status": "現任"},
+            ],
+            "tournament_record": {"records": [
+                record(2026, "K1", "S1", "summer_koshien", appearance=True, finish="ベスト4", depth=25),
+                record(2026, "K2", "S1", "spring_koshien", appearance=True, finish="ベスト8", depth=12,
+                       day="2027-03-25"),
+                record(2026, "L1", "S1", "summer_local", finish="優勝", depth=100, day="2026-07-25"),
+                record(2027, "K3", "S2", "summer_koshien", appearance=True, day="2027-08-08"),
+            ]},
+        }
+        data = SimpleNamespace(coach_tenures=lambda ids: {"C1": person} if list(ids) == ["C1"] else {})
+        rows = ai_export.coach_rows(data, ["C1"])
+        self.assertEqual(2, len(rows))
+        first, second = rows
+        self.assertEqual(("C1", "架空 監督", "S1", "架空高", 2020, 2026, 7, "異動"), tuple(first[k] for k in (
+            "coach_id", "監督名", "school_id", "学校名", "着任年度", "退任年度", "在任年数", "状態")))
+        self.assertEqual((2, "夏の甲子園 ベスト4", "架空大会L1"), (
+            first["在任中の甲子園出場回数"], first["在任中の甲子園の最高成績"], first["在任中の優勝"]))
+        # ほかの学校の在任期間の記録は入れない。在任中は退任日・退任年度が空欄
+        self.assertEqual((1, "", "", "", None), (
+            second["在任中の甲子園出場回数"], second["在任中の甲子園の最高成績"], second["在任中の優勝"],
+            second["退任日"], second["退任年度"]))
+        label = ai_export.COACH_ABILITY_LABELS[0][1]
+        self.assertEqual(50, first[label])
+        self.assertEqual({name for name, _ in ai_export.coach_table().columns}, set(first))
+
+
 class ReadmeTests(unittest.TestCase):
     def test_required_items(self):
         config = json.loads((ROOT / "config" / "screen" / "screen_v1.json").read_text(encoding="utf-8"))
@@ -289,6 +377,18 @@ class CompetitionExportTests(unittest.TestCase):
             for name in result["files"]:
                 if name.endswith(".csv"):
                     self.assertIn(f"### {name}", readme)
+
+    def test_coach_history_of_entrants(self):
+        """出場校の監督の在任がそろい、大会の記録は監督の画面と同じものを使う。"""
+        with tempfile.TemporaryDirectory() as out:
+            folder = Path(self.export(out)["path"])
+            schools = {row["school_id"] for row in read_csv(folder / "学校マスター.csv")}
+            coaches = read_csv(folder / "監督履歴.csv")
+        current = {row["school_id"] for row in coaches if row["状態"] == "現任"}
+        self.assertLessEqual(schools, current)
+        coach_id = coaches[0]["coach_id"]
+        self.assertEqual(self.data.coach(coach_id)["tournament_record"],
+                         self.data.coach_tenures([coach_id])[coach_id]["tournament_record"])
 
     def test_cancel_and_unknown_scope(self):
         api = ScreenApi(self.data, folder_dialog=lambda directory: None)

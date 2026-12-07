@@ -3289,10 +3289,36 @@ class GameScreenData:
                     if match.status == 'completed':
                         facts[key] = match.public_dict()
         result['official_record'] = official_record(facts.values(), index.book, coach_id, today)
-        result['tournament_record'] = self._coach_tournaments(result, index.book, today, schools, archive)
+        records = self._school_tournament_records(schools, today, archive)
+        result['tournament_record'] = tournament_record(records, index.book, coach_id, today,
+                                                        result['periods'], self.names)
         return result
 
-    def _coach_tournaments(self, person, book, today, schools, archive):
+    def coach_tenures(self, coach_ids) -> dict[str, dict]:
+        """監督ID → 監督の画面と同じ人物・在任期間・大会の記録（``coach`` の ``tournament_record``）。
+        AI分析用の出力が使う。大会の記録は監督が何人でも1回だけ集める（公式戦の勝敗は出さない）。
+        今日の時点で在任の記録がない監督は入れない。"""
+        index = self._coach_index()
+        today = self.state.current_date
+        people = {}
+        for coach_id in dict.fromkeys(coach_ids):
+            try:
+                people[coach_id] = index.coach(coach_id, today, self.names)
+            except ValueError:
+                continue
+        schools = {p['school_id'] for person in people.values() for p in person['periods']}
+        archive = self.service._history_archive(self.session.slot_id)
+        by_school: dict[str, list] = {}
+        for row in self._school_tournament_records(schools, today, archive):
+            by_school.setdefault(row['school_id'], []).append(row)
+        for coach_id, person in people.items():
+            mine = [row for sid in {p['school_id'] for p in person['periods']} for row in by_school.get(sid, ())]
+            person['tournament_record'] = tournament_record(mine, index.book, coach_id, today,
+                                                            person['periods'], self.names)
+        return people
+
+    def _school_tournament_records(self, schools, today, archive) -> list[dict]:
+        """学校の本大会の出場・成績の記録（閉じた年度は履歴、進行中の年度は今の状態から）。"""
         live = _seasons(self.state)
         records = {(r['year'], r['competition_id'], r['school_id']): r
                    for sid in schools for r in archive.school_competition_records(sid)
@@ -3308,8 +3334,7 @@ class GameScreenData:
                         confirmed_on=today.isoformat(), school_ids=schools):
                     if row['school_id'] in schools:
                         records[(year, cid, row['school_id'])] = row
-        return tournament_record(records.values(), book, person['coach_id'], today,
-                                 person['periods'], self.names)
+        return list(records.values())
 
     # ---- 選手 ----
 
