@@ -810,6 +810,7 @@ class LiveGameService:
         )
         if rosters is not None:
             rosters.set_today(state.current_date)
+            state.snapshot_taker = self._snapshot_taker(int(rng_seed))
         session = LiveGameSession(
             slot_id=slot,
             plan=plan,
@@ -895,6 +896,8 @@ class LiveGameService:
                 rosters.bind(self.repo.team)
                 rosters.coaches = state.coaches
             state.open_season = self._season_opener(rng_seed, rosters)
+            if rosters is not None:
+                state.snapshot_taker = self._snapshot_taker(rng_seed)
             for year, season in seasons.items():
                 if season is not None:
                     if rosters is None:
@@ -922,6 +925,16 @@ class LiveGameService:
         from game_core.live_members import new_roster_book
 
         return new_roster_book(self.repo, rng_seed)
+
+    def _snapshot_taker(self, rng_seed: int):
+        """大会が始まるときの戦力・能力を残す（competition_snapshots.py）。"""
+        from .competition_snapshots import SnapshotTaker
+
+        return SnapshotTaker(self.repo, self.data_dir.resolve().parent / "config", rng_seed)
+
+    def competition_snapshot(self, slot_id: str, year: int, competition_id: str) -> dict | None:
+        """履歴に書いた大会開始時の値（``competition_snapshots.take`` の形。なければ None）。"""
+        return self._history_archive(slot_id).competition_snapshot(year, competition_id)
 
     def _season_opener(self, rng_seed: int, rosters=None):
         """秋の大会の後に翌年度の大会表をつくって開く（年度の重なり）。"""
@@ -1114,6 +1127,10 @@ class LiveGameService:
                 ))
             for key in result:
                 result[key] += counts.get(key, 0)
+        if isinstance(state, CareerState):
+            from .competition_snapshots import sync as sync_snapshots
+
+            sync_snapshots(archive, state)
         if persistence:
             result['career_rosters'] = roster_result
             result['career_outcomes'] = persistence.sync_outcomes(session, slot) if sealed else []

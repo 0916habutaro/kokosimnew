@@ -1,0 +1,204 @@
+"""大会が始まるときの学校の戦力・選手の能力を残す（AI分析用の出力が読む。game_definition.md §6）。
+
+- 大会の最初の試合の日、その日の試合をする前に、出場校（連合チームの構成校も）の学校の戦力
+  （能力・全国と都道府県の順位・評判・部員数・監督）と、部員の能力（1項目1バイト）・怪我を残す
+- 都道府県の大会は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
+  （学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
+- 残した値は年度の状態（``CareerState.pending_snapshots``）に置き、セーブのとき試合の履歴
+  （``historical_match_archive`` の ``competition_snapshots``）へ書いて手放す
+
+選手で試合をするとき（名簿があるとき）だけ。学校の能力は画面と同じ ``SchoolAbilities`` で出す。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import zlib
+
+LOCAL = "local"
+SCREEN_CONFIG = Path("screen") / "screen_v1.json"
+
+
+def snapshot_key(year: int, competition_id: str) -> str:
+    return f"{int(year)}:{competition_id}"
+
+
+def pack(value) -> bytes:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return zlib.compress(text.encode("utf-8"), 9)
+
+
+def unpack(blob) -> object:
+    return json.loads(zlib.decompress(bytes(blob)).decode("utf-8"))
+
+
+def decode(row: dict | None) -> dict | None:
+    """保存した形（学校・選手は圧縮したまま）→ 学校ID → 学校の値、選手の行の並び。"""
+    if row is None:
+        return None
+    return {**row, "schools": unpack(row["schools"]), "players": unpack(row["players"])}
+
+
+def starts_on(scheduled, day: str) -> bool:
+    """大会の最初の試合の日が ``day`` で、まだ1試合も終わっていない。"""
+    matches = list(scheduled.matches.values())
+    dates = [row.match_date for row in matches if row.match_date]
+    return bool(dates) and min(dates) == day and all(row.status != "completed" for row in matches)
+
+
+def entrant_schools(season, competition_id: str) -> list[str]:
+    """大会に出る学校（本大会の出場校と組み合わせに入ったチーム。連合チームは構成校すべて）。"""
+    from game_core.joint_teams import union_teams
+
+    from .competition_records import main_runtime
+
+    scheduled = season.competitions[competition_id]
+    main = main_runtime(scheduled)
+    teams = dict.fromkeys(main.entrant_school_ids if main is not None else ())
+    for row in scheduled.matches.values():
+        teams.update((team, None) for team in (row.team1_id, row.team2_id) if team)
+    unions = {team.lead: team.schools for team in union_teams(season, competition_id)}
+    out = dict.fromkeys(school for team in teams for school in unions.get(team, (team,)))
+    return list(out)
+
+
+def best8_schools(season, competition_id: str) -> set[str] | None:
+    """終わった大会のベスト8以上の学校（連合チームは構成校も）。終わっていなければ None。"""
+    from game_core.joint_teams import union_teams
+
+    from .competition_history import best8_record
+
+    record = best8_record(season, competition_id)
+    if record["status"] != "完了":
+        return None
+    leads = {row["school_id"] for rows in record["groups"].values() for row in rows}
+    out = set(leads)
+    for team in union_teams(season, competition_id):
+        if team.lead in leads:
+            out.update(team.schools)
+    return out
+
+
+def kept_players(blob: bytes, schools: set[str]) -> bytes:
+    """選手の行のうち ``schools`` の学校の分だけ。"""
+    return pack([row for row in unpack(blob) if row["school_id"] in schools])
+
+
+def sync(archive, career) -> None:
+    """セーブのとき：残した値を履歴に書いて手放し、終わった都道府県の大会の選手の行を絞る。"""
+    pending = career.pending_snapshots
+    if pending:
+        archive.store_competition_snapshots(pending.values())
+        career.pending_snapshots = {}
+    for year, season in career.seasons.items():
+        for cid in archive.snapshots_to_prune(year):
+            keep = best8_schools(season, cid) if cid in season.competitions else None
+            if keep is None:
+                continue
+            row = archive.competition_snapshot(year, cid)
+            archive.prune_competition_snapshot(year, cid, kept_players(row["players"], keep))
+
+
+def member_provider(season):
+    resolver = getattr(getattr(season, "engine", None), "main_match_resolver", None)
+    return getattr(resolver, "member_provider", None)
+
+
+def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
+    """``due``（(年度, 大会ID) の並び）の今日の値。キー（``snapshot_key``）→ 保存する形。
+
+    ``abilities`` は画面と同じ ``SchoolAbilities``（名簿につないだもの）。全国・都道府県の順位を
+    出すので、全校の能力を計算する（部員が変わらない学校は前の結果を使う）。"""
+    from .screen.ability_rankings import places, prospect_lookup
+    from .screen.school_views import reputation_ranks
+    from game_core.roster_book import pack_abilities
+
+    rosters = career.rosters
+    provider = member_provider(career.primary)
+    if rosters is None or provider is None or not due:
+        return {}
+    day = career.current_date
+    year = career.school_year
+    members = {sid: provider.members_on(sid, day) for sid in repo.schools}
+    abilities.compute(members, year, seed)
+    values, _ = abilities.get(members, year)
+    overall = {sid: value["overall"] for sid, value in values.items() if value}
+    national = places(overall)
+    by_prefecture: dict[str, dict] = {}
+    for sid, value in overall.items():
+        code = repo.schools.get(sid, {}).get("prefecture_code", "")
+        by_prefecture.setdefault(code, {})[sid] = value
+    local = {sid: place for group in by_prefecture.values() for sid, place in places(group).items()}
+    reputation = career.reputation
+    reputations = reputation_ranks(reputation.values, reputation.rank_labels) if reputation is not None else {}
+    coaches = career.coaches
+    prospect = prospect_lookup(rosters)
+    pitch_types = rosters.pitch_types()
+    ability_day = abilities.today()
+    out = {}
+    for season_year, cid in due:
+        season = career.seasons[season_year]
+        schools, players = {}, []
+        for sid in entrant_schools(season, cid):
+            coach = coaches.for_school(sid, on=day) if coaches is not None else None
+            schools[sid] = {
+                "values": values.get(sid), "national": national.get(sid), "prefecture": local.get(sid),
+                "reputation": reputations.get(sid, ""), "members": len(members.get(sid, ())),
+                "coach_id": coach.coach_id if coach is not None else "",
+                "coach_name": coach.display_name if coach is not None else "",
+            }
+            for player in members.get(sid, ()):
+                snapshot = abilities.player(player, year, seed, day=ability_day)
+                injury = rosters.injury(player, day)
+                players.append({
+                    "school_id": sid, "player_id": player.player_id, "name": player.display_name,
+                    "grade": player.academic_year, "hometown": player.hometown_prefecture_code,
+                    "throws": player.throws, "bats": player.bats, "position": player.primary_position,
+                    "abilities": list(pack_abilities(snapshot, pitch_types)),
+                    "prospect": prospect(player),
+                    "injury": [injury.start.isoformat(), injury.days, injury.severity] if injury else None,
+                })
+        level = repo.competitions.get(cid, {}).get("competition_level", "")
+        out[snapshot_key(season_year, cid)] = {
+            "year": season_year, "competition_id": cid, "taken_on": day.isoformat(),
+            "prune": level == LOCAL, "schools": pack(schools), "players": pack(players),
+        }
+    return out
+
+
+class SnapshotTaker:
+    """毎日、試合をする前に呼ぶ（``CareerState.next_day``・``play_today``）。その日に始まる大会の値を
+    ``career.pending_snapshots`` に置く。セーブに書かない（読込のときにつなぎ直す）。"""
+
+    def __init__(self, repo, config_root: str | Path, seed: int):
+        self.repo = repo
+        self.config_root = Path(config_root)
+        self.seed = int(seed)
+        screen = json.loads((self.config_root / SCREEN_CONFIG).read_text(encoding="utf-8"))
+        self.weights = screen["school_overall_weights"]
+        self._abilities = None
+
+    def abilities(self, rosters):
+        from .screen.school_views import SchoolAbilities
+
+        if self._abilities is None:
+            self._abilities = SchoolAbilities(self.config_root, self.weights, rosters=rosters)
+        return self._abilities
+
+    def due(self, career) -> list[tuple[int, str]]:
+        day = career.current_date.isoformat()
+        return [
+            (year, cid)
+            for year, season in career.seasons.items()
+            if season.current_date == career.current_date
+            for cid, scheduled in season.competitions.items()
+            if snapshot_key(year, cid) not in career.pending_snapshots and starts_on(scheduled, day)
+        ]
+
+    def __call__(self, career) -> None:
+        if career.rosters is None:
+            return
+        due = self.due(career)
+        if due:
+            career.pending_snapshots.update(take(
+                career, due, abilities=self.abilities(career.rosters), seed=self.seed, repo=self.repo))

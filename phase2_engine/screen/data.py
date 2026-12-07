@@ -3003,16 +3003,14 @@ class GameScreenData:
         })
         return out
 
-    def _ranking_players(self, config: dict, members: dict, *, use_cache: bool = True) -> list[dict]:
-        """今日の全部員の能力（総合・主な能力・プロ注目の理由）。同じ日・同じ名簿の能力なら前の結果。
-
-        一部の学校だけを出すとき（AI分析用の出力）は ``use_cache=False``（全部員の結果を覚え直さない）。"""
+    def _ranking_players(self, config: dict, members: dict) -> list[dict]:
+        """今日の全部員の能力（総合・主な能力・プロ注目の理由）。同じ日・同じ名簿の能力なら前の結果。"""
         rosters = getattr(self.state, "rosters", None)
         year = self._current_year()
         key = (id(self.session), self.session.slot_id, str(self.state.current_date), year,
                getattr(rosters, "version", None))
         cached = getattr(self, "_ranking_players_cache", None)
-        if use_cache and cached is not None and cached[0] == key:
+        if cached is not None and cached[0] == key:
             return cached[1]
         overall = config["player_overall"]
         keys = {kind: list(dict.fromkeys([*config["main_abilities"][kind], *overall[kind]]))
@@ -3022,23 +3020,11 @@ class GameScreenData:
             keys[kind] = list(dict.fromkeys(
                 [*keys[kind], *ability_rankings.position_weights(overall, position)]))
         bands = self._player_bands()
-        grade = config["featured_grade"]
         seed = self.session.plan.rng_seed
         # 全部員を同じ日の能力で出す（途中で日付が進んでも混ぜない）
         day = self.abilities.today()
         schools = self.service.repo.schools
-        prospects: dict[tuple, set | None] = {}
-
-        def prospect(player):
-            pkey = (player.entry_year, player.school_id)
-            if pkey not in prospects:
-                try:
-                    prospects[pkey] = set(rosters.prospect_assignments(*pkey))
-                except (AttributeError, KeyError):
-                    prospects[pkey] = None  # 古い入学年度は印が残っていない
-            found = prospects[pkey]
-            return None if found is None else player.roster_no in found
-
+        prospect = ability_rankings.prospect_lookup(rosters)
         out = []
         for school_id, players in members.items():
             code = schools.get(school_id, {}).get("prefecture_code", "")
@@ -3046,20 +3032,19 @@ class GameScreenData:
                 snapshot = self.abilities.player(player, year, seed, day=day)
                 kind = ability_rankings.kind_of(player.primary_position)
                 values = {k: getattr(snapshot, k, None) for k in keys[kind]}
-                main = [k for k in config["main_abilities"][kind] if k != "velocity_kmh"]
+                overall_value, reasons = ability_rankings.player_summary(
+                    values, player.primary_position, prospect(player), config, lambda v: rank(v, bands))
                 out.append({
                     "player_id": player.player_id, "school_id": school_id,
                     "name": player.display_name, "grade": player.academic_year,
                     "position": player.primary_position,
                     "position_label": POSITION_LABELS.get(player.primary_position, ""),
                     "prefecture_code": code,
-                    "overall": ability_rankings.player_overall(values, overall[kind]),
+                    "overall": overall_value,
                     "values": values,
-                    "reasons": ability_rankings.featured_reasons(
-                        values, prospect(player), main, lambda v: rank(v, bands), grade),
+                    "reasons": reasons,
                 })
-        if use_cache:
-            self._ranking_players_cache = (key, out)
+        self._ranking_players_cache = (key, out)
         return out
 
     def _ability_ranking_config(self) -> dict:
@@ -3650,6 +3635,28 @@ class GameScreenData:
             return ai_export.export(self, scope, params, directory)
         except OSError as exc:
             return {"error": f"書き出せませんでした（{exc.strerror or exc}）"}
+
+    def competition_snapshot(self, year: int, competition_id: str) -> dict | None:
+        """大会が始まるときの学校の戦力・選手の能力（``competition_snapshots.decode`` の形）。
+        セーブ前で履歴に書いていなければ状態から。残していなければ None。"""
+        from .. import competition_snapshots
+
+        key = competition_snapshots.snapshot_key(year, competition_id)
+        row = (getattr(self.state, "pending_snapshots", None) or {}).get(key)
+        if row is None:
+            row = self.service.competition_snapshot(self.session.slot_id, year, competition_id)
+        return competition_snapshots.decode(row)
+
+    def snapshot_now(self, year: int, competition_id: str) -> dict | None:
+        """今日の値で同じ形をつくる（大会開始時の値を残していない今の年度の大会。保存しない）。"""
+        from .. import competition_snapshots
+
+        if not isinstance(self.state, CareerState) or year not in self.state.seasons:
+            return None
+        rows = competition_snapshots.take(
+            self.state, [(year, competition_id)], abilities=self.abilities,
+            seed=self.session.plan.rng_seed, repo=self.service.repo)
+        return competition_snapshots.decode(rows.get(competition_snapshots.snapshot_key(year, competition_id)))
 
     # ---- セーブ ----
 
