@@ -67,8 +67,12 @@ class CareerState:
         self.rosters = rosters
         self.reputation = reputation
         self.coaches = coaches
+        # 大会が始まるときの戦力・能力（competition_snapshots.py）。セーブのとき履歴へ書いて手放す
+        self.pending_snapshots: dict[str, dict] = {}
+        # その日に始まる大会の値を残す関数（書き出さない。読込時につなぎ直す）
+        self.snapshot_taker = None
 
-    # セーブには年度の状態・日付・名簿・評判・監督を書き出す
+    # セーブには年度の状態・日付・名簿・評判・監督と、履歴へ書く前の大会開始時の値を書き出す
     def __getstate__(self):
         return {
             "seasons": self.seasons,
@@ -78,12 +82,14 @@ class CareerState:
             "rosters": self.rosters,
             "reputation": self.reputation,
             "coaches": self.coaches,
+            "pending_snapshots": self.pending_snapshots,
         }
 
     def __setstate__(self, data):
         self.__dict__.update(data)
         self.open_season = None
         self.plans = {}
+        self.snapshot_taker = None
 
     @property
     def school_year(self) -> int:
@@ -101,7 +107,7 @@ class CareerState:
     def __getattr__(self, name):
         if name.startswith("__") or name in (
             "seasons", "current_date", "plans", "open_season", "history",
-            "rosters", "reputation", "coaches",
+            "rosters", "reputation", "coaches", "pending_snapshots", "snapshot_taker",
         ):
             raise AttributeError(name)
         return getattr(self.primary, name)
@@ -157,7 +163,13 @@ class CareerState:
             "match_count": played,
         })
 
+    def _take_snapshots(self) -> None:
+        """その日に始まる大会の値を、試合をする前に残す。"""
+        if self.snapshot_taker is not None:
+            self.snapshot_taker(self)
+
     def play_today(self) -> list[dict]:
+        self._take_snapshots()
         results: list[dict] = []
         for year, state in self.seasons.items():
             if state.current_date == self.current_date:
@@ -170,6 +182,7 @@ class CareerState:
         return results
 
     def next_day(self) -> dict:
+        self._take_snapshots()
         played = 0
         for year, state in self.seasons.items():
             if state.current_date != self.current_date:

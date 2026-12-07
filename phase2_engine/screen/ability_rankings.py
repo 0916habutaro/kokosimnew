@@ -127,6 +127,31 @@ def featured_reasons(values: dict, is_prospect: bool | None, keys, grade_of, gra
     return reasons
 
 
+def player_summary(values: dict, position: str, is_prospect: bool | None, config: dict,
+                   grade_of) -> tuple[float | None, list[str]]:
+    """選手の (総合, プロ注目の理由)。能力ランキングの画面とAI分析用の出力で同じ計算を使う。"""
+    kind = kind_of(position)
+    main = [key for key in config["main_abilities"][kind] if key != "velocity_kmh"]
+    return (player_overall(values, config["player_overall"][kind]),
+            featured_reasons(values, is_prospect, main, grade_of, config["featured_grade"]))
+
+
+def prospect_lookup(rosters):
+    """選手 → 入学時の有望選手か（印が残っていない古い入学年度は None）。"""
+    found: dict[tuple, set | None] = {}
+
+    def prospect(player) -> bool | None:
+        key = (player.entry_year, player.school_id)
+        if key not in found:
+            try:
+                found[key] = set(rosters.prospect_assignments(*key))
+            except (AttributeError, KeyError):
+                found[key] = None
+        return None if found[key] is None else player.roster_no in found[key]
+
+    return prospect
+
+
 def player_rows(players: list[dict], *, kind: str | None = None, position: str | None = None,
                 grade: int | None = None, weights: dict | None = None,
                 featured: bool = False) -> list[dict]:

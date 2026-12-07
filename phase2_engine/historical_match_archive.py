@@ -140,6 +140,18 @@ CREATE TABLE IF NOT EXISTS packed_competitions (
     payloads BLOB NOT NULL,
     PRIMARY KEY (year, competition_id)
 );
+-- 大会が始まるときの学校の戦力・選手の能力（phase2_engine/competition_snapshots.py。
+-- 学校ID → 値・選手の行の並びを JSON にして zlib）。prune が 1 の大会（都道府県の大会）は、
+-- 終わったらベスト8に入らなかった学校の選手の行を捨てて 0 にする
+CREATE TABLE IF NOT EXISTS competition_snapshots (
+    year INTEGER NOT NULL,
+    competition_id TEXT NOT NULL,
+    taken_on TEXT NOT NULL,
+    schools BLOB NOT NULL,
+    players BLOB NOT NULL,
+    prune INTEGER NOT NULL,
+    PRIMARY KEY (year, competition_id)
+);
 """
 
 
@@ -1237,6 +1249,64 @@ class HistoricalMatchArchive:
             conn.executescript(_SCHEMA)
             with conn:
                 conn.execute("INSERT OR REPLACE INTO player_records VALUES (?, ?)", (year, record))
+
+    def store_competition_snapshots(self, rows) -> None:
+        """大会開始時の値（``competition_snapshots.take`` の形）。同じ大会は置き換える
+        （保存しないで読み込み直して進め直したときは、新しく取った値にする）。"""
+        rows = list(rows)
+        if not rows:
+            return
+        with self._connection() as conn:
+            conn.executescript(_SCHEMA)
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO competition_snapshots VALUES (?, ?, ?, ?, ?, ?)",
+                    [(row["year"], row["competition_id"], row["taken_on"], row["schools"],
+                      row["players"], int(bool(row["prune"]))) for row in rows],
+                )
+
+    def competition_snapshot(self, year: int, competition_id: str) -> dict | None:
+        if not self.db_path.is_file():
+            return None
+        with closing(sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)) as conn:
+            conn.executescript(_SCHEMA)
+            row = conn.execute(
+                "SELECT taken_on, schools, players, prune FROM competition_snapshots "
+                "WHERE year = ? AND competition_id = ?", (year, competition_id)).fetchone()
+        if row is None:
+            return None
+        return {"year": year, "competition_id": competition_id, "taken_on": row[0],
+                "schools": bytes(row[1]), "players": bytes(row[2]), "prune": bool(row[3])}
+
+    def competition_snapshot_schools(self, years) -> list[tuple[int, str, str, bytes]]:
+        """(年度, 大会ID, 取った日, 学校の値) の並び（選手の行は読まない）。"""
+        years = list(years)
+        if not years or not self.db_path.is_file():
+            return []
+        with closing(sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)) as conn:
+            conn.executescript(_SCHEMA)
+            return [(int(year), cid, taken_on, bytes(schools)) for year, cid, taken_on, schools in conn.execute(
+                f"SELECT year, competition_id, taken_on, schools FROM competition_snapshots "
+                f"WHERE year IN ({','.join('?' * len(years))}) ORDER BY year, competition_id", years)]
+
+    def snapshots_to_prune(self, year: int) -> list[str]:
+        """選手の行をまだ絞っていない都道府県の大会。"""
+        if not self.db_path.is_file():
+            return []
+        with closing(sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)) as conn:
+            conn.executescript(_SCHEMA)
+            return [cid for (cid,) in conn.execute(
+                "SELECT competition_id FROM competition_snapshots WHERE year = ? AND prune = 1 "
+                "ORDER BY competition_id", (year,))]
+
+    def prune_competition_snapshot(self, year: int, competition_id: str, players: bytes) -> None:
+        """選手の行を絞ったもの（ベスト8以上の学校だけ）に置き換える。"""
+        with self._connection() as conn:
+            conn.executescript(_SCHEMA)
+            with conn:
+                conn.execute(
+                    "UPDATE competition_snapshots SET players = ?, prune = 0 "
+                    "WHERE year = ? AND competition_id = ?", (players, year, competition_id))
 
     def player_records(self, year: int) -> bytes | None:
         if not self.db_path.is_file():

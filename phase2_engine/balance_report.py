@@ -84,6 +84,9 @@
 - ``--ability-table``：打者・守備・投手が全部50の相手に、能力を30・80・95にしたときの三振・四球・打率・長打率・本塁打
   と、新規開始時の名簿を使ったエースの成績（どちらも打席の結果の重みから計算する）
 - ``--initial-reputation``：直近3年の夏の代表校の評判分布と、実績の少ない学校の最上位を下回る代表校数（乱数加点前）
+- 速さ・容量：年度（4月1日〜翌3月31日）を進めた秒数と、大会開始時の戦力・能力（``competition_snapshots.py``）を
+  取った秒数・大会の数・履歴に書く大きさ（学校、選手の取ったとき・都道府県の大会を絞ったあと）と、
+  セーブまで持つ値のいちばん大きいとき（毎日セーブしても残る、絞る前の都道府県の大会の分）
 """
 from __future__ import annotations
 
@@ -1475,6 +1478,59 @@ def composure_band(value) -> str:
     return next(label for low, label in reversed(COMPOSURE_BANDS) if value >= low)
 
 
+class SnapshotSizes:
+    """大会開始時の値の大きさと取った時間（このコマンドは保存しないので、セーブのときと同じく
+    状態から手放し、都道府県の大会は終わったら選手の行を絞った大きさを数える）。"""
+
+    def __init__(self):
+        self.seconds: dict[int, float] = defaultdict(float)
+        self.years: dict[int, dict] = {}
+        self.held: dict[str, dict] = {}
+
+    def wrap(self, state) -> None:
+        taker = state.snapshot_taker
+        if taker is None:
+            return
+
+        def timed(career):
+            from .school_year import school_year_of
+
+            started = time.perf_counter()
+            taker(career)
+            self.seconds[school_year_of(career.current_date)] += time.perf_counter() - started
+
+        state.snapshot_taker = timed
+
+    def collect(self, state) -> None:
+        from .competition_snapshots import best8_schools, kept_players
+
+        for row in state.pending_snapshots.values():
+            year = self.years.setdefault(row["year"], {
+                "competitions": 0, "school_bytes": 0, "player_bytes_taken": 0, "player_bytes_kept": 0,
+                "peak_held_bytes": 0})
+            year["competitions"] += 1
+            year["school_bytes"] += len(row["schools"])
+            year["player_bytes_taken"] += len(row["players"])
+            if row["prune"]:
+                self.held[f"{row['year']}:{row['competition_id']}"] = row
+            else:
+                year["player_bytes_kept"] += len(row["players"])
+        state.pending_snapshots = {}
+        for key, row in list(self.held.items()):
+            season = state.seasons.get(row["year"])
+            keep = best8_schools(season, row["competition_id"]) if season is not None else None
+            if keep is not None:
+                self.years[row["year"]]["player_bytes_kept"] += len(kept_players(row["players"], keep))
+                del self.held[key]
+        held = sum(len(row["players"]) for row in self.held.values())
+        for row in self.held.values():
+            year = self.years[row["year"]]
+            year["peak_held_bytes"] = max(year["peak_held_bytes"], held)
+
+    def summary(self) -> dict[int, dict]:
+        return {year: {**row, "seconds": round(self.seconds.get(year, 0.0), 1)} for year, row in self.years.items()}
+
+
 class PitcherUsage:
     """初戦の投手陣でのエースと、実際に野手が投げたチーム試合数。"""
 
@@ -2048,12 +2104,16 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     starter_reports = {}
     intake_quality = {}
     coach_reputation_means = {}
+    year_seconds = {}
     with tempfile.TemporaryDirectory() as saves, situations.watching(), writers:
         service = LiveGameService(repo, ROOT / "data", save_root=saves,
                                   resolver_contract=PLAYER_RESOLVER_CONTRACT,
                                   autosave_after_action=False)
         session = service.new_game("balance", rng_seed=seed, save_initial=False)
         state = session.state
+        snapshot_sizes = SnapshotSizes()
+        snapshot_sizes.wrap(state)
+        year_started = time.perf_counter()
         # 新規開始前に処理した3月の試合は、野手登板の前後比較から外す。
         situations.pitcher_usage = PitcherUsage()
         position_coverage = starting_position_coverage(state.rosters)
@@ -2092,6 +2152,9 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                     writers.add_match(season_year, season, competition_id, detail, played_on,
                                       power.ranks or writers.ranks_of(state), partners)
             if (today.month, today.day) == (4, 1):
+                if today.year > state.rosters.first_year:
+                    year_seconds[today.year - 1] = round(time.perf_counter() - year_started, 1)
+                year_started = time.perf_counter()
                 writers.close_year(state, today.year - 1)
                 sizes = list(size_rows(state.rosters, today.year, repo))
                 if coaches is not None and coaches.active_by_school:
@@ -2161,6 +2224,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
             if today >= until:
                 break
             service.next_day(session, autosave=False)
+            snapshot_sizes.collect(state)
             if progress and today.day == 1:
                 progress(seed, today)
         from .school_year import school_year_of
@@ -2182,6 +2246,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         report[year]["intake_quality_z_mean"] = value
     for year, value in coach_reputation_means.items():
         report.setdefault(year, {})["active_coach_reputation_mean"] = value
+    for year, value in year_seconds.items():
+        report.setdefault(year, {})["year_seconds"] = value
+    for year, value in snapshot_sizes.summary().items():
+        report.setdefault(year, {})["competition_snapshots"] = value
     for year, prefectures in reputation_reports.items():
         report[year]["prefecture_reputation"] = prefectures
         report[year]["second_year_top8"] = second_year_reports[year]
@@ -2545,6 +2613,14 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                 f"1回戦免除 {rg['byes']}校、決まりをゆるめた地区 {rg['relaxed_regions']}")
         if row.get("active_coach_reputation_mean") is not None:
             lines.append(f"  4月1日の現役監督 全国平均評判 {row['active_coach_reputation_mean']:.3f}")
+        if row.get("year_seconds") is not None:
+            lines.append(f"  年度を進めた時間 {row['year_seconds']:.0f}秒")
+        if sizes := row.get("competition_snapshots"):
+            lines.append(
+                f"  大会開始時の値 {sizes['competitions']:g}大会・{sizes['seconds']:.1f}秒 / 学校 "
+                f"{sizes['school_bytes'] / 1024:.0f}KB / 選手 取ったとき {sizes['player_bytes_taken'] / 1024:.0f}KB"
+                f"・絞ったあと {sizes['player_bytes_kept'] / 1024:.0f}KB / 絞る前に持ついちばん大きいとき "
+                f"{sizes['peak_held_bytes'] / 1024:.0f}KB")
         if row.get("intake_quality_z_mean") is not None:
             lines.append(f"  4月1日の入部品質 全国平均 z {row['intake_quality_z_mean']:+.4f}")
         ro = row.get("rosters")
