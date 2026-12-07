@@ -229,8 +229,11 @@ def school_strength_table() -> Table:
         ("総合ランク", "総合力の段階（画面と同じS〜G。README の「学校の総合力」）"),
         *((label, f"学校の{label}の力（総合力と同じ尺度）") for _, label in SCHOOL_ABILITIES),
         ("出場校の中の順位", "総合力の、この大会の出場校（連合チームの構成校も1校ずつ）の中の順位"),
-        ("県内の順位", "総合力の都道府県の中の順位。都道府県の大会は出場校の中の順位と同じ。地区大会・全国大会は、"
-         "その学校が出た都道府県の大会のうち、この大会より前に始まった最後のものが始まったときの順位"),
+        ("直前の県大会での順位", "総合力の、直前の県大会の出場校の中の順位（その県大会が始まったとき）。都道府県の"
+         "大会ではこの大会の出場校の中の順位と同じ。地区大会・全国大会では、その学校が出た都道府県の大会のうち、"
+         "この大会より前に始まった最後のもの。夏の東西東京・南北北海道・記念大会の分割した大会では、分けた大会の"
+         "中の順位で、県全体の順位ではない"),
+        ("直前の県大会", "「直前の県大会での順位」の元にした大会の名前"),
         ("評判", "学校の評判のランク（README の「評判」）"),
         ("新入生の質", "その年度の新入生の入部品質（全国の平均が0、大きいほど良い選手が入る）"),
         ("部員数", "その時点の部員の数（夏の大会で引退した3年生を除く）"),
@@ -530,13 +533,14 @@ class CompetitionExport:
         schools = self.snapshot["schools"] if self.snapshot else {}
         return {sid: row["rank"] for sid, row in schools.items() if row.get("rank")}
 
-    def local_ranks(self) -> dict[str, int]:
-        """学校ID → 県内の順位。都道府県の大会は出場校の中の順位、地区大会・全国大会は直前の都道府県の
-        大会が始まったときの順位（3月の選抜は、翌年度の春季県大会が先に始まっていればそちら）。"""
+    def prefectural_ranks(self) -> dict[str, tuple[int, str]]:
+        """学校ID → (直前の県大会での順位, その大会名)。都道府県の大会はこの大会の出場校の中の順位、地区大会・
+        全国大会は直前の都道府県の大会が始まったときの順位（3月の選抜は、翌年度の春季県大会が先に始まって
+        いればそちら）。"""
         if self.competition.get("level") == "local":
-            return self.entrant_ranks()
-        return self.data.local_ranks((self.year, self.year + 1), self.snapshot_schools(),
-                                     self.snapshot["taken_on"])
+            return {sid: (rank, self.name) for sid, rank in self.entrant_ranks().items()}
+        return self.data.prefectural_ranks((self.year, self.year + 1), self.snapshot_schools(),
+                                           self.snapshot["taken_on"])
 
     def snapshot_schools(self) -> list[str]:
         """値を残した学校（出場校の並び）。"""
@@ -549,7 +553,7 @@ class CompetitionExport:
             return []
         data = self.data
         unions = {school for team in self.teams for school in self.members_of(team) if len(self.members_of(team)) > 1}
-        local = self.local_ranks()
+        prefectural = self.prefectural_ranks()
         rows = []
         for sid in self.snapshot_schools():
             school = self.snapshot["schools"][sid]
@@ -559,7 +563,8 @@ class CompetitionExport:
                 "学校名": data.names(sid),
                 "総合力": value.get("overall"), "総合ランク": school_rank(value.get("overall"), data.config),
                 **{label: value.get(key) for key, label in SCHOOL_ABILITIES},
-                "出場校の中の順位": school["rank"], "県内の順位": local.get(sid),
+                "出場校の中の順位": school["rank"], "直前の県大会での順位": prefectural.get(sid, (None, ""))[0],
+                "直前の県大会": prefectural.get(sid, (None, ""))[1],
                 "評判": school["reputation"],
                 "新入生の質": _intake_quality(data, sid, self.year),
                 "部員数": school["members"],
@@ -864,8 +869,10 @@ def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
         + "・".join(f"{label} {minimum}以上" for label, minimum in data.config["ability_ranks"].items())
         + "・G それ未満（画面と同じ）。",
         "- 学校戦力.csv の「出場校の中の順位」は、その大会の出場校の中での総合力の順位です（全国の順位は出していません）。"
-        "「県内の順位」は、都道府県の大会では出場校の中の順位と同じです。地区大会・甲子園・神宮では、"
-        "その学校が出た都道府県の大会のうち、この大会より前に始まった最後のもの（直前の県大会）が始まったときの順位です。",
+        "「直前の県大会での順位」は、その学校が出た都道府県の大会のうち、この大会より前に始まった最後のもの"
+        "（隣の列「直前の県大会」）の出場校の中の、その大会が始まったときの順位です。都道府県の大会ではこの大会の"
+        "出場校の中の順位と同じです。夏の東西東京・南北北海道や記念大会で県を分けた大会では、分けた大会の中の"
+        "順位なので、県全体の順位ではありません。",
         "- 評判は学校の人気・実績で、新入生の質に効きます。段階は " + _reputation_text(data) + "。",
         "- 新入生の質は全国の平均が0で、大きいほど能力の高い新入生が入ります（標準偏差はおよそ1）。",
         "",

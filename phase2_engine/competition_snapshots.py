@@ -2,9 +2,9 @@
 
 - 大会の最初の試合の日、その日の試合をする前に、出場校（連合チームの構成校も）の学校の戦力
   （能力・出場校の中の順位・評判・部員数・監督）と、部員の能力（1項目1バイトを base64 にしたもの）・
-  怪我を残す。計算するのはその大会の出場校だけ（全校の順位は出さない。都道府県の大会では出場校の中の
-  順位がそのまま県内の順位になる）
-- 都道府県の大会は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
+  怪我を残す。計算するのはその大会の出場校だけ（全校の順位は出さない。地区大会・全国大会の出力では、
+  直前の都道府県の大会の出場校の中の順位を引く）
+- 都道府県の大会（夏の地方大会・春季・秋季の県大会。``PREFECTURAL_LEVELS``）は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
   （学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
 - 残した値は年度の状態（``CareerState.pending_snapshots``）に置き、セーブのとき試合の履歴
   （``historical_match_archive`` の ``competition_snapshots``）へ書いて手放す
@@ -18,8 +18,14 @@ import json
 from pathlib import Path
 import zlib
 
-LOCAL = "local"
+# 都道府県の大会の格。夏の地方大会は "local"、春季・秋季の県大会は "prefectural"
+PREFECTURAL_LEVELS = frozenset({"local", "prefectural"})
 SCREEN_CONFIG = Path("screen") / "screen_v1.json"
+
+
+def is_prefectural(repo, competition_id: str) -> bool:
+    """都道府県の大会か（大会が終わったら選手をベスト8に絞る・県大会での順位の元にする）。"""
+    return repo.competitions.get(competition_id, {}).get("competition_level") in PREFECTURAL_LEVELS
 
 
 def snapshot_key(year: int, competition_id: str) -> str:
@@ -156,10 +162,9 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
                     "prospect": prospect(player),
                     "injury": [injury.start.isoformat(), injury.days, injury.severity] if injury else None,
                 })
-        level = repo.competitions.get(cid, {}).get("competition_level", "")
         out[snapshot_key(season_year, cid)] = {
             "year": season_year, "competition_id": cid, "taken_on": day.isoformat(),
-            "prune": level == LOCAL, "schools": pack(schools), "players": pack(players),
+            "prune": is_prefectural(repo, cid), "schools": pack(schools), "players": pack(players),
         }
     return out
 
@@ -208,15 +213,15 @@ def ability_bytes(player: dict) -> bytes:
     return base64.b64decode(player["abilities"])
 
 
-def latest_local_ranks(rows, repo, school_ids, day: str) -> dict[str, int]:
-    """学校ID → その学校が出た都道府県の大会のうち、``day`` までに始まった最後のものの、始まったときの
-    出場校の中の順位（＝県内の順位）。``rows`` は (大会ID, 取った日, 学校の値) の並び。"""
+def latest_prefectural_ranks(rows, repo, school_ids, day: str) -> dict[str, tuple[int, int, str]]:
+    """学校ID → (順位, 年度, 大会ID)。その学校が出た都道府県の大会のうち、``day`` までに始まった最後のものの、
+    始まったときの出場校の中の順位。``rows`` は (年度, 大会ID, 取った日, 学校の値) の並び。"""
     wanted = set(school_ids)
-    latest: dict[str, tuple[str, int]] = {}
-    for cid, taken_on, schools in rows:
-        if taken_on > day or repo.competitions.get(cid, {}).get("competition_level") != LOCAL:
+    latest: dict[str, tuple[str, tuple[int, int, str]]] = {}
+    for year, cid, taken_on, schools in rows:
+        if taken_on > day or not is_prefectural(repo, cid):
             continue
         for sid, school in schools.items():
-            if sid in wanted and school.get("rank") and taken_on >= latest.get(sid, ("", 0))[0]:
-                latest[sid] = (taken_on, school["rank"])
-    return {sid: rank for sid, (_, rank) in latest.items()}
+            if sid in wanted and school.get("rank") and taken_on >= latest.get(sid, ("", None))[0]:
+                latest[sid] = (taken_on, (school["rank"], year, cid))
+    return {sid: found for sid, (_, found) in latest.items()}
