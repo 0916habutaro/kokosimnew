@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from phase2_engine import DataRepository, LiveGameService
 from phase2_engine import ai_export
@@ -194,15 +195,19 @@ class ReadmeTests(unittest.TestCase):
         data = SimpleNamespace(
             config=config, _player_bands=lambda: bands,
             state=SimpleNamespace(reputation=SimpleNamespace(rank_labels=[["S", 0.99], ["E", 0.0]])),
+            prefectures={"90": "架空県"},
         )
         export = SimpleNamespace(
-            data=data, name="架空大会", year=2027, cid="C1", today=date(2027, 7, 20), teams=["T1", "T2"],
+            repo=None, data=data, name="架空大会", year=2027, cid="C1", today=date(2027, 7, 20), teams=["T1", "T2"],
             competition={"level": "local", "status_label": "開催中"}, notes=["古い年度の能力は出していない"],
             point="大会開始時（2027-07-10）",
         )
         tables = [ai_export.school_master_table(), ai_export.match_table()]
         tables[0].rows = [{}]
-        text = ai_export.readme_text(export, tables)
+        # 架空の地区：秋・春に1県だけ
+        single = {("R1", "autumn"): "90", ("R1", "spring"): "90"}
+        with mock.patch.object(ai_export, "single_prefecture_regions", lambda repo: single):
+            text = ai_export.readme_text(export, tables)
         for item in (
             "ゲームの中の世界", "架空", "実在の選手名", "補ったり",                    # 1. 架空であること
             "2026年4月", "第107回", "第98回", "実際の記録＋ゲームの中の回数",         # 2. 実際の記録との境
@@ -211,6 +216,7 @@ class ReadmeTests(unittest.TestCase):
             "S 90以上", "km/h", "総合力", f"S {config['ability_ranks']['S']}以上", "評判",
             "4月1日〜翌年3月31日", "翌年3月",                                         # 5. 年度の数え方
             "## 出せなかったもの", "古い年度の能力は出していない",                     # 6. 出せなかったもの
+            "架空県の春季・秋季の地区大会）は県大会と同じに扱い", "2026年度）の春の地区大会",  # 直前の県大会
         ):
             self.assertIn(item, text)
 

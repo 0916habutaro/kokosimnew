@@ -4,8 +4,9 @@
   （能力・出場校の中の順位・評判・部員数・監督）と、部員の能力（1項目1バイトを base64 にしたもの）・
   怪我を残す。計算するのはその大会の出場校だけ（全校の順位は出さない。地区大会・全国大会の出力では、
   直前の都道府県の大会の出場校の中の順位を引く）
-- 都道府県の大会（夏の地方大会・春季・秋季の県大会。``PREFECTURAL_LEVELS``）は、大会が終わったら
-  ベスト8に入らなかった学校の選手の行を捨てる（学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
+- 都道府県の大会（夏の地方大会・春季・秋季の県大会。``PREFECTURAL_LEVELS``。地区に属する都道府県が1つだけの
+  地区大会も同じに扱う：``is_prefectural``）は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
+  （学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
 - 残した値は年度の状態（``CareerState.pending_snapshots``）に置き、セーブのとき試合の履歴
   （``historical_match_archive`` の ``competition_snapshots``）へ書いて手放す
 
@@ -14,18 +15,50 @@
 from __future__ import annotations
 
 import base64
+from collections import defaultdict
 import json
 from pathlib import Path
 import zlib
 
 # 都道府県の大会の格。夏の地方大会は "local"、春季・秋季の県大会は "prefectural"
 PREFECTURAL_LEVELS = frozenset({"local", "prefectural"})
+REGIONAL = "regional"
+MEMBERSHIPS = "prefecture_region_memberships.csv"
 SCREEN_CONFIG = Path("screen") / "screen_v1.json"
+_single_regions: dict[str, dict[tuple[str, str], str]] = {}
+
+
+def single_prefecture_regions_of(rows) -> dict[tuple[str, str], str]:
+    """(地区ID, 季節) → 都道府県コード。地区の所属（``prefecture_region_memberships.csv`` の行）のうち、
+    属する都道府県が1つだけの地区。同じ都道府県・季節は新しい ``effective_year`` の行を使う。"""
+    region_of = {}
+    for row in sorted(rows, key=lambda row: row.get("effective_year", "")):
+        region_of[(row["prefecture_code"], row["season_segment"])] = row["region_id"]
+    members = defaultdict(set)
+    for (prefecture, segment), region in region_of.items():
+        members[(region, segment)].add(prefecture)
+    return {key: next(iter(codes)) for key, codes in members.items() if len(codes) == 1}
+
+
+def single_prefecture_regions(repo) -> dict[tuple[str, str], str]:
+    """``single_prefecture_regions_of`` をデータのフォルダから読む（フォルダごとに1回）。"""
+    from .paths import resolve_data_file
+
+    key = str(repo.data_dir)
+    if key not in _single_regions:
+        _single_regions[key] = single_prefecture_regions_of(repo._read(resolve_data_file(repo.data_dir, MEMBERSHIPS)))
+    return _single_regions[key]
 
 
 def is_prefectural(repo, competition_id: str) -> bool:
-    """都道府県の大会か（大会が終わったら選手をベスト8に絞る・県大会での順位の元にする）。"""
-    return repo.competitions.get(competition_id, {}).get("competition_level") in PREFECTURAL_LEVELS
+    """都道府県の大会として扱うか（大会が終わったら選手をベスト8に絞る・直前の県大会での順位の元にする）。
+    夏の地方大会・春季・秋季の県大会と、地区に属する都道府県が1つだけの地区大会（出場校の中の順位がそのまま
+    その都道府県の中の順位になる）。大会の格（``competition_level``）そのものは変えない。"""
+    row = repo.competitions.get(competition_id, {})
+    level = row.get("competition_level")
+    if level in PREFECTURAL_LEVELS:
+        return True
+    return level == REGIONAL and (row.get("region_id"), row.get("season_segment")) in single_prefecture_regions(repo)
 
 
 def snapshot_key(year: int, competition_id: str) -> str:

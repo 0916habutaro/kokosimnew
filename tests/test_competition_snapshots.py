@@ -20,6 +20,14 @@ from phase2_engine.historical_match_archive import HistoricalMatchArchive
 
 
 DAY = date(2026, 7, 10)
+# 架空の地区：REG-ONE は秋に1都道府県（コード 90）だけ、REG-MANY は複数
+SINGLE_REGIONS = {("REG-ONE", "autumn"): "90"}
+
+
+def setUpModule():
+    patcher = mock.patch.object(snapshots, "single_prefecture_regions", lambda repo: SINGLE_REGIONS)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def match(match_id, day, team1, team2, status="pending"):
@@ -78,7 +86,10 @@ def career(schools, members, seasons):
         "LOCAL": {"competition_level": "local", "competition_type": "x"},
         "SPRING": {"competition_level": "prefectural", "competition_type": "x"},
         "AUTUMN": {"competition_level": "prefectural", "competition_type": "x"},
-        "REGIONAL": {"competition_level": "regional", "competition_type": "x"},
+        "REGIONAL": {"competition_level": "regional", "competition_type": "x",
+                     "region_id": "REG-MANY", "season_segment": "autumn"},
+        "ONEPREF": {"competition_level": "regional", "competition_type": "x",
+                    "region_id": "REG-ONE", "season_segment": "autumn"},
         "NATIONAL": {"competition_level": "national", "competition_type": "x"},
     })
     provider = SimpleNamespace(members_on=lambda sid, day: members.get(sid, ()))
@@ -159,27 +170,59 @@ class TakeTests(unittest.TestCase):
         """春季・秋季の県大会（level が prefectural）も、終わったらベスト8以上の選手だけにする。"""
         day = DAY.isoformat()
         taken = self.take({cid: competition(match(f"M-{cid}", day, "S1", "S2"))
-                           for cid in ("SPRING", "AUTUMN", "REGIONAL", "NATIONAL")})
-        self.assertEqual({"SPRING": True, "AUTUMN": True, "REGIONAL": False, "NATIONAL": False},
+                           for cid in ("SPRING", "AUTUMN", "REGIONAL", "ONEPREF", "NATIONAL")})
+        # 1都道府県だけの地区大会も県大会と同じに絞る（ほかの地区大会・全国大会は全員分）
+        self.assertEqual({"SPRING": True, "AUTUMN": True, "REGIONAL": False, "ONEPREF": True, "NATIONAL": False},
                          {key.split(":")[1]: row["prune"] for key, row in taken.items()})
         state, repo = career(self.schools, self.members, {2026: season({
             "SPRING": competition(match("M1", day, "S1", "S2")),
-            "AUTUMN": competition(match("M2", day, "S1", "S2"))})})
+            "AUTUMN": competition(match("M2", day, "S1", "S2")),
+            "ONEPREF": competition(match("M3", day, "S1", "S2"))})})
         with mock.patch("game_core.roster_book.pack_abilities", packed_abilities):
-            pending = snapshots.take(state, [(2026, "SPRING"), (2026, "AUTUMN")],
+            pending = snapshots.take(state, [(2026, "SPRING"), (2026, "AUTUMN"), (2026, "ONEPREF")],
                                      abilities=FakeAbilities(), seed=7, repo=repo)
         with tempfile.TemporaryDirectory() as tmp:
             archive = HistoricalMatchArchive(Path(tmp) / "history.sqlite3")
             synced = SimpleNamespace(pending_snapshots=pending, seasons=state.seasons)
             with mock.patch.object(snapshots, "best8_schools", return_value={"S2"}):
                 snapshots.sync(archive, synced)
-            for cid in ("SPRING", "AUTUMN"):
+            for cid in ("SPRING", "AUTUMN", "ONEPREF"):
                 row = snapshots.decode(archive.competition_snapshot(2026, cid))
                 self.assertEqual(["P3"], [p["player_id"] for p in row["players"]])
                 self.assertEqual(["S1", "S2"], list(row["schools"]))
 
 
 class PrefecturalRanksTests(unittest.TestCase):
+    def test_single_prefecture_regions_from_memberships(self):
+        rows = [
+            {"prefecture_code": "91", "region_id": "R1", "season_segment": "autumn", "effective_year": "2026"},
+            {"prefecture_code": "92", "region_id": "R2", "season_segment": "autumn", "effective_year": "2026"},
+            {"prefecture_code": "93", "region_id": "R2", "season_segment": "autumn", "effective_year": "2026"},
+            {"prefecture_code": "91", "region_id": "R2", "season_segment": "spring", "effective_year": "2026"},
+            {"prefecture_code": "92", "region_id": "R2", "season_segment": "spring", "effective_year": "2026"},
+            # 新しい年の所属で 93 が R3 へ移ると、秋の R2 は 92 だけ
+            {"prefecture_code": "93", "region_id": "R3", "season_segment": "autumn", "effective_year": "2030"},
+        ]
+        self.assertEqual({("R1", "autumn"): "91", ("R2", "autumn"): "92", ("R3", "autumn"): "93"},
+                         snapshots.single_prefecture_regions_of(rows))
+
+    def test_regional_with_one_prefecture_counts_as_prefectural(self):
+        repo = career({}, {}, {2026: season({})})[1]
+        self.assertEqual({"LOCAL": True, "SPRING": True, "AUTUMN": True, "ONEPREF": True,
+                          "REGIONAL": False, "NATIONAL": False, "NONE": False},
+                         {cid: snapshots.is_prefectural(repo, cid) for cid in
+                          ("LOCAL", "SPRING", "AUTUMN", "ONEPREF", "REGIONAL", "NATIONAL", "NONE")})
+
+    def test_competition_after_a_single_prefecture_regional_uses_its_rank(self):
+        repo = career({}, {}, {2026: season({})})[1]
+        rows = [
+            (2026, "LOCAL", "2026-07-04", {"S1": {"rank": 2}}),
+            (2026, "ONEPREF", "2026-09-12", {"S1": {"rank": 7}}),
+            (2026, "REGIONAL", "2026-10-01", {"S1": {"rank": 1}}),
+        ]
+        self.assertEqual({"S1": (7, 2026, "ONEPREF")},
+                         snapshots.latest_prefectural_ranks(rows, repo, ["S1"], "2026-11-13"))
+
     def test_latest_prefectural_start_before_the_day(self):
         repo = career({}, {}, {2026: season({})})[1]
         rows = [
@@ -306,7 +349,9 @@ class ExportRowsTests(unittest.TestCase):
             data=data, year=2026, cid="C1", snapshot=snapshot, point="大会開始時（2026-07-10）",
             competition={"level": "national"},
             teams=["S1"], season=SimpleNamespace(bench_members={"C1:S1": ("P1",)}),
-            repo=SimpleNamespace(schools={"S1": {"prefecture_code": "13"}}),
+            repo=SimpleNamespace(schools={"S1": {"prefecture_code": "13"}}, competitions={
+                "C1": {"competition_level": "national"}, "C2": {"competition_level": "local"},
+                "C3": {"competition_level": "regional", "region_id": "REG-ONE", "season_segment": "autumn"}}),
         )
         export.members_of = lambda team: (team,)
         export.schools = lambda: ["S1"]
@@ -319,11 +364,13 @@ class ExportRowsTests(unittest.TestCase):
                                                         "直前の県大会での順位", "直前の県大会",
                                                         "評判", "部員数", "監督 coach_id")))
         self.assertEqual({"S1": 3}, export.entrant_ranks())
-        # 都道府県の大会は、この大会の出場校の中の順位
-        export.competition = {"level": "local", "name": "架空県夏の大会"}
-        with mock.patch.object(ai_export, "_intake_quality", return_value=0.5):
-            row = export.strength_rows()[0]
-        self.assertEqual((3, "架空県夏の大会"), (row["直前の県大会での順位"], row["直前の県大会"]))
+        # 都道府県の大会と、1都道府県だけの地区大会は、この大会の出場校の中の順位
+        for cid, level, name in (("C2", "local", "架空県夏の大会"), ("C3", "regional", "架空県秋季大会")):
+            export.cid, export.competition = cid, {"level": level, "name": name}
+            with mock.patch.object(ai_export, "_intake_quality", return_value=0.5):
+                row = export.strength_rows()[0]
+            self.assertEqual((3, name), (row["直前の県大会での順位"], row["直前の県大会"]))
+        export.cid = "C1"
         rows = {row["player_id"]: row for row in export.player_ability_rows(bands)}
         one, two = rows["P1"], rows["P2"]
         self.assertEqual(("有", "無"), (one["この大会のベンチ入り"], two["この大会のベンチ入り"]))

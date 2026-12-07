@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
-from .competition_snapshots import ability_bytes
+from .competition_snapshots import ability_bytes, is_prefectural, single_prefecture_regions
 from .screen.ability_rankings import player_summary
 from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
 from .screen.data import BASIS_LABELS
@@ -230,7 +230,7 @@ def school_strength_table() -> Table:
         *((label, f"学校の{label}の力（総合力と同じ尺度）") for _, label in SCHOOL_ABILITIES),
         ("出場校の中の順位", "総合力の、この大会の出場校（連合チームの構成校も1校ずつ）の中の順位"),
         ("直前の県大会での順位", "総合力の、直前の県大会の出場校の中の順位（その県大会が始まったとき）。都道府県の"
-         "大会ではこの大会の出場校の中の順位と同じ。地区大会・全国大会では、その学校が出た都道府県の大会のうち、"
+         "大会（地区に属する都道府県が1つだけの地区大会も）ではこの大会の出場校の中の順位と同じ。地区大会・全国大会では、その学校が出た都道府県の大会のうち、"
          "この大会より前に始まった最後のもの。夏の東西東京・南北北海道・記念大会の分割した大会では、分けた大会の"
          "中の順位で、県全体の順位ではない"),
         ("直前の県大会", "「直前の県大会での順位」の元にした大会の名前"),
@@ -534,10 +534,10 @@ class CompetitionExport:
         return {sid: row["rank"] for sid, row in schools.items() if row.get("rank")}
 
     def prefectural_ranks(self) -> dict[str, tuple[int, str]]:
-        """学校ID → (直前の県大会での順位, その大会名)。都道府県の大会はこの大会の出場校の中の順位、地区大会・
-        全国大会は直前の都道府県の大会が始まったときの順位（3月の選抜は、翌年度の春季県大会が先に始まって
-        いればそちら）。"""
-        if self.competition.get("level") == "local":
+        """学校ID → (直前の県大会での順位, その大会名)。都道府県の大会（1都道府県だけの地区大会も：
+        ``is_prefectural``）はこの大会の出場校の中の順位、ほかの地区大会・全国大会は直前の都道府県の大会が
+        始まったときの順位（3月の選抜は、翌年度の春季県大会が先に始まっていればそちら）。"""
+        if is_prefectural(self.repo, self.cid):
             return {sid: (rank, self.name) for sid, rank in self.entrant_ranks().items()}
         return self.data.prefectural_ranks((self.year, self.year + 1), self.snapshot_schools(),
                                            self.snapshot["taken_on"])
@@ -647,9 +647,9 @@ class CompetitionExport:
             self.notes.append(
                 "学校戦力.csv・選手能力.csv・試合結果.csv の強さの順位は、大会が始まるときの値を残していない"
                 f"ので、書き出した時点（{self.today.isoformat()}）の値")
-        elif self.competition.get("level") == "local":
+        elif is_prefectural(self.repo, self.cid):
             self.notes.append(
-                "選手能力.csv：都道府県の大会は、大会が終わったらベスト8以上の学校の選手だけを残す"
+                "選手能力.csv：都道府県の大会（1都道府県だけの地区大会も）は、大会が終わったらベスト8以上の学校の選手だけを残す"
                 + ("（今は全出場校の選手）" if self.snapshot["prune"] else "（ほかの学校の選手は出していない）"))
         if any(row["詳細"] for row in matches.rows):
             self.notes.append("試合結果.csv：詳細が「得点のみ」「勝敗のみ」の試合は、個人成績・イニング得点がない"
@@ -843,6 +843,22 @@ VELOCITY_NOTE = (
 )
 
 
+def _single_region_text(export: CompetitionExport) -> str:
+    """地区に属する都道府県が1つだけの地区大会（県大会と同じに扱う）の説明。都道府県名と季節は地区の所属から。"""
+    seasons = {"spring": "春季", "summer": "夏", "autumn": "秋季"}
+    found: dict[str, list[str]] = {}
+    for (_, segment), code in sorted(single_prefecture_regions(export.repo).items(),
+                                     key=lambda item: (item[1], list(seasons).index(item[0][1])
+                                                       if item[0][1] in seasons else 9)):
+        found.setdefault(code, []).append(seasons.get(segment, segment))
+    if not found:
+        return ""
+    names = "、".join(f"{export.data.prefectures.get(code, code)}の{'・'.join(labels)}"
+                      for code, labels in found.items())
+    return ("地区大会のうち、地区に属する都道府県が1つだけのもの（" + names + "の地区大会）は県大会と同じに扱い、"
+            "その大会の出場校の中の順位（その都道府県だけの大会の中の順位）を使います。")
+
+
 def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
     data = export.data
     bands = data._player_bands()
@@ -872,7 +888,10 @@ def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
         "「直前の県大会での順位」は、その学校が出た都道府県の大会のうち、この大会より前に始まった最後のもの"
         "（隣の列「直前の県大会」）の出場校の中の、その大会が始まったときの順位です。都道府県の大会ではこの大会の"
         "出場校の中の順位と同じです。夏の東西東京・南北北海道や記念大会で県を分けた大会では、分けた大会の中の"
-        "順位なので、県全体の順位ではありません。",
+        "順位なので、県全体の順位ではありません。"
+        + _single_region_text(export)
+        + "ゲームを始める前に始まった県大会は値を残していないので、最初の年度（2026年度）の春の地区大会では"
+        "「直前の県大会」が空になります。",
         "- 評判は学校の人気・実績で、新入生の質に効きます。段階は " + _reputation_text(data) + "。",
         "- 新入生の質は全国の平均が0で、大きいほど能力の高い新入生が入ります（標準偏差はおよそ1）。",
         "",
