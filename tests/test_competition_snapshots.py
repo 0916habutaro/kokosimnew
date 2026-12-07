@@ -159,6 +159,16 @@ class TakeTests(unittest.TestCase):
                                                          players["P1"]["prospect"], players["P1"]["injury"]))
         self.assertEqual(["2026-07-01", 20, 2], players["P2"]["injury"])
 
+    def test_school_values_of_one_school(self):
+        """学校の画面の書き出し（今日の値）：その学校だけを計算し、その学校の選手だけを出す。"""
+        state, _ = career(self.schools, self.members, {2026: season({})})
+        abilities = FakeAbilities()
+        with mock.patch("game_core.roster_book.pack_abilities", packed_abilities):
+            schools, players = snapshots.school_values(state, ["S1"], abilities=abilities, seed=7)
+        self.assertEqual(["S1"], list(schools))
+        self.assertEqual([(2026, 7, ["S1"])], abilities.computed)
+        self.assertEqual(["P1", "P2"], [p["player_id"] for p in players])
+
     def test_local_competition_is_marked_for_pruning_and_unions_add_partners(self):
         plans = {"LOCAL": SimpleNamespace(teams=[SimpleNamespace(lead="S2", schools=("S2", "S4"))])}
         taken = self.take({"LOCAL": competition(match("M1", DAY.isoformat(), "S1", "S2"))}, plans)
@@ -346,8 +356,8 @@ class ExportRowsTests(unittest.TestCase):
         }
         export = ai_export.CompetitionExport.__new__(ai_export.CompetitionExport)
         export.__dict__.update(
-            data=data, year=2026, cid="C1", snapshot=snapshot, point="大会開始時（2026-07-10）",
-            competition={"level": "national"},
+            data=data, year=2026, cid="C1", snapshot=snapshot, point="大会開始時（2026-07-10）", focus="",
+            competition={"level": "national", "name": "架空大会"},
             teams=["S1"], season=SimpleNamespace(bench_members={"C1:S1": ("P1",)}),
             repo=SimpleNamespace(schools={"S1": {"prefecture_code": "13"}}, competitions={
                 "C1": {"competition_level": "national"}, "C2": {"competition_level": "local"},
