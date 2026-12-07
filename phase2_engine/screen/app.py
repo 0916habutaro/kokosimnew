@@ -46,10 +46,11 @@ class ScreenApi:
     断る（進めている途中の状態を読まない）。
     """
 
-    def __init__(self, data: GameScreenData, save_dialog=None):
+    def __init__(self, data: GameScreenData, save_dialog=None, folder_dialog=None):
         self._data = data
         # 保存先を選ぶ画面（テストでは差し替える）。前に保存したフォルダを次も最初に開く
         self._save_dialog = save_dialog or _pywebview_save_dialog
+        self._folder_dialog = folder_dialog or _pywebview_folder_dialog
         self._export_dir = ""
         self._state_lock = threading.Lock()
         self._advance_lock = threading.Lock()
@@ -222,6 +223,29 @@ class ScreenApi:
             return {"path": str(path), "row_count": len(rows)}
         return self._call(run)
 
+    def export_ai(self, scope, params=None) -> dict:
+        """AI分析用のデータ（``phase2_engine/ai_export.py``）を、選んだフォルダの中に
+        フォルダを1つ作って書く。選ぶのをやめたら ``{"cancelled": True}``。
+
+        フォルダを選んでいる間は状態を読まないので鍵を取らない。書くときは ``_read`` と同じく
+        鍵を取る（日付を進めている途中は断る）。"""
+        if self._data.session is None:
+            return {"error": NO_SESSION, "no_session": True}
+        if self._advancing:
+            return {"error": BUSY, "busy": True}
+        chosen = self._call(lambda: {"path": self._folder_dialog(self._export_dir)})
+        if chosen.get("error"):
+            return chosen
+        path = chosen["path"]
+        if isinstance(path, (list, tuple)):
+            path = path[0] if path else ""
+        if not path:
+            return {"cancelled": True}
+        result = self._read(self._data.export_ai, scope, params or {}, str(path))
+        if result.get("path"):
+            self._export_dir = str(path)
+        return result
+
     def _read(self, function, *args) -> dict:
         if self._advancing:
             return {"error": BUSY, "busy": True}
@@ -306,6 +330,15 @@ def _pywebview_save_dialog(file_name: str, directory: str):
         webview.SAVE_DIALOG, directory=directory, save_filename=file_name,
         file_types=("CSV ファイル (*.csv)",),
     )
+
+
+def _pywebview_folder_dialog(directory: str):
+    import webview  # pywebview（requirements.txt）
+
+    window = webview.windows[0] if webview.windows else None
+    if window is None:
+        raise ValueError("保存先を選ぶ画面を開けません")
+    return window.create_file_dialog(webview.FOLDER_DIALOG, directory=directory)
 
 
 def open_session(service: LiveGameService, slot: str, seed: int, title: str):

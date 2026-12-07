@@ -460,6 +460,14 @@ async function exportRecordsCsv(content) {
   if (result && result.path) showToast(`CSVに出力しました：${result.path}`);
 }
 
+// ---- AI分析用に出力 ----
+// 保存先のフォルダを選ぶと、その中にフォルダを1つ作り README.md と CSV を書く（phase2_engine/ai_export.py）
+
+async function exportAi(scope, params) {
+  const result = await call("export_ai", scope, params);
+  if (result && result.path) showToast(`AI分析用に出力しました（${result.files.length}ファイル）：${result.path}`);
+}
+
 // 表ごとに { title: 枠の見出し, rows: [[マスの文字, ...], ...] }
 function recordsCsvSections(content) {
   return [...content.querySelectorAll(".scroll table")].map((table) => {
@@ -1319,6 +1327,7 @@ async function renderBracketPage(content, view) {
   content.innerHTML = `<div class="head">
       <button class="btn small" id="b-back">← 大会の一覧</button>
       <h2>${esc(c.name)}</h2><span class="badge ${c.status}">${esc(c.status_label)}</span>
+      ${data.main || data.other_matches.length ? `<button class="btn small" id="b-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、出場校・試合・個人成績などをフォルダに書き出します">AI分析用に出力</button>` : ""}
       ${data.entrants.length ? `<div class="tabs">${[["bracket", "トーナメント表"], ["entrants", "出場校一覧"]].map(([key, label]) =>
         `<button class="tab ${(view.tab || "bracket") === key ? "on" : ""}" data-btab="${key}">${label}</button>`).join("")}</div>` : ""}
       <div class="spacer"></div>
@@ -1332,6 +1341,7 @@ async function renderBracketPage(content, view) {
       <aside class="side bracket-side" id="b-side" hidden></aside>
     </div>`}`;
   $("b-back").addEventListener("click", () => { state.competitions.view = null; renderPage(); });
+  $("b-ai")?.addEventListener("click", () => exportAi("competition", { school_year: view.year, competition_id: view.id }));
   content.querySelectorAll("[data-btab]").forEach((b) => b.addEventListener("click", () => {
     view.tab = b.dataset.btab;
     renderPage();

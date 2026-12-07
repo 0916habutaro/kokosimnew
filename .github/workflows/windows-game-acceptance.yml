@@ -67,6 +67,7 @@ jobs:
             'test_screen_saves.py',
             'test_screen_closed_year.py',
             'test_screen_csv_export.py',
+            'test_ai_export.py',
             'test_parallel_rosters.py',
             'test_koshien_records.py',
             'test_data_integrity.py'
