@@ -80,12 +80,16 @@ class PlayerMatchRowsTests(unittest.TestCase):
         }
 
     def test_rows_for_starters_substitutes_and_pitchers(self):
-        players = {"P1": SimpleNamespace(academic_year=3), "P4": SimpleNamespace(academic_year=1)}
+        # P4 は連合チームの構成校 U2 の選手（試合に出たチームは代表校 T1）
+        players = {"P1": SimpleNamespace(academic_year=3, school_id="T1"),
+                   "P4": SimpleNamespace(academic_year=1, school_id="U2")}
         rows = ai_export.player_match_rows(
             self.view(), "T1", players, {("T1", "P4"): "勝"}, year=2026, competition_id="C1")
         by_id = {row["player_id"]: row for row in rows}
         self.assertEqual(["P1", "P2", "P3", "P5", "P6", "P4"], [row["player_id"] for row in rows])
-        self.assertTrue(all(row["match_id"] == "M1" and row["school_id"] == "T1" for row in rows))
+        self.assertTrue(all(row["match_id"] == "M1" and row["team_school_id"] == "T1" for row in rows))
+        # school_id は選手自身の学校（名簿にない選手はチームの学校）
+        self.assertEqual({"P4": "U2"}, {row["player_id"]: row["school_id"] for row in rows if row["school_id"] != "T1"})
         one = by_id["P1"]
         self.assertEqual(("先発", "", "遊→二", 3), (one["出場"], one["途中出場の回"], one["守備位置"], one["学年"]))
         self.assertEqual((4, 2, 1, 2), (one["打数"], one["安打"], one["二塁打"], one["四死球"]))
@@ -202,7 +206,9 @@ class PlayerStatRowsTests(unittest.TestCase):
         lookup = SimpleNamespace(name=lambda year, school, player: names.get((year, school, player), ""))
         return SimpleNamespace(
             player_tallies=lambda: {2026: tally}, _roster_lookup=lambda: lookup,
-            competition_display_name=lambda year, cid: f"架空大会{cid}", names=lambda sid: f"架空高{sid}")
+            competition_display_name=lambda year, cid: f"架空大会{cid}", names=lambda sid: f"架空高{sid}",
+            # C2 では S1 が S2 を代表校とする連合チームで出た
+            _union_teams=lambda year, cid: (SimpleNamespace(lead="S2", schools=("S2", "S1")),) if cid == "C2" else ())
 
     def test_one_row_per_player_and_competition(self):
         rows = ai_export.player_stat_rows(self.data(), years={2026}, competition_id="C1",
@@ -227,8 +233,9 @@ class PlayerStatRowsTests(unittest.TestCase):
 
     def test_all_competitions_of_a_school(self):
         rows = ai_export.player_stat_rows(self.data(), school_ok=lambda sid: sid == "S1")
-        self.assertEqual({("C1", "P1"), ("C1", "P2"), ("C1", "P3"), ("C2", "P1")},
-                         {(row["competition_id"], row["player_id"]) for row in rows})
+        self.assertEqual({("C1", "P1", "S1"), ("C1", "P2", "S1"), ("C1", "P3", "S1"), ("C2", "P1", "S2")},
+                         {(row["competition_id"], row["player_id"], row["team_school_id"]) for row in rows})
+        self.assertEqual({"S1"}, {row["school_id"] for row in rows})
 
 
 class CoachRowsTests(unittest.TestCase):
@@ -305,6 +312,7 @@ class ReadmeTests(unittest.TestCase):
             "4月1日〜翌年3月31日", "翌年3月",                                         # 5. 年度の数え方
             "## 出せなかったもの", "古い年度の能力は出していない",                     # 6. 出せなかったもの
             "架空県の春季・秋季の地区大会）は県大会と同じに扱い", "2026年度）の春の地区大会",  # 直前の県大会
+            "連合チームは team_school_id",                                            # 連合チームの結び付け
         ):
             self.assertIn(item, text)
 

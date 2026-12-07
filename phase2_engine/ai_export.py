@@ -206,7 +206,8 @@ def player_match_table() -> Table:
         ("year", "年度"),
         ("competition_id", "大会のID"),
         ("match_id", "試合のID（試合結果.csv と year・competition_id・match_id で結び付く）"),
-        ("school_id", "試合に出たチームの学校のID（連合チームは代表校）"),
+        ("school_id", "選手の学校のID（連合チームの選手は自分の学校）"),
+        ("team_school_id", "試合に出たチームの学校のID（連合チームは代表校、連合でなければ school_id と同じ）。試合結果.csv の先攻・後攻 school_id と結び付く"),
         ("player_id", "選手のID"),
         ("選手名", "選手の名前"),
         ("学年", "その時の学年"),
@@ -286,6 +287,7 @@ def player_stat_table() -> Table:
         ("大会名", "大会の名前"),
         ("school_id", "選手の学校のID（連合チームの選手は自分の学校）"),
         ("学校名", "選手の学校の名前"),
+        ("team_school_id", "試合に出たチームの学校のID（連合チームは代表校、連合でなければ school_id と同じ）。大会出場校.csv の school_id と結び付く"),
         ("player_id", "選手のID"),
         ("選手名", "選手の名前"),
         ("学年", "その年度の学年"),
@@ -788,7 +790,8 @@ def player_match_rows(view: dict, team: str, players: dict, decided: dict, *,
         position = (bat or pitch).get("position", "")
         row = {
             "year": year, "competition_id": competition_id, "match_id": view["match_id"],
-            "school_id": team, "player_id": pid, "選手名": name,
+            "school_id": getattr(player, "school_id", None) or team, "team_school_id": team,
+            "player_id": pid, "選手名": name,
             "学年": player.academic_year if player is not None else None,
             "打順": (bat or {}).get("batting_order"),
             "出場": how, "途中出場の回": when,
@@ -835,6 +838,14 @@ def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=No
                     continue
                 entry = totals.setdefault((y, cid, school, player), {"grade": tally.grades.get(f"{y}|{player}")})
                 entry[kind] = dict(zip(names, values))
+    leads: dict[tuple, dict] = {}
+
+    def lead_of(year, cid) -> dict[str, str]:
+        """連合チームの構成校 → 代表校（その年度・大会）。"""
+        if (year, cid) not in leads:
+            leads[year, cid] = {school: team.lead for team in data._union_teams(year, cid) for school in team.schools}
+        return leads[year, cid]
+
     rows = []
     for (year, cid, school, player), entry in totals.items():
         bat, pitch = entry.get("batters"), entry.get("pitchers")
@@ -842,7 +853,8 @@ def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=No
         name = lookup.name(year, school, player) or lookup.name(year - 1, school, player)
         row = {
             "year": year, "competition_id": cid, "大会名": data.competition_display_name(year, cid),
-            "school_id": school, "学校名": data.names(school), "player_id": player, "選手名": name,
+            "school_id": school, "学校名": data.names(school),
+            "team_school_id": lead_of(year, cid).get(school, school), "player_id": player, "選手名": name,
             "学年": entry["grade"],
             "試合数": max((bat or {}).get("games", 0), (pitch or {}).get("games", 0)),
         }
@@ -1074,6 +1086,8 @@ def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
         "",
         "- 学校は school_id、選手は player_id、監督は coach_id、大会は competition_id、年度は year で結び付けます。",
         "- 試合は year・competition_id・match_id の3つで1試合です（試合結果.csv と 試合の個人成績.csv）。",
+        "- 選手の school_id は選手自身の学校です。連合チームは team_school_id（試合に出たチームの代表校。"
+        "連合でなければ school_id と同じ）で試合結果.csv・大会出場校.csv と結び付きます。",
         "- 空欄は「値がない・当てはまらない」です。",
         "",
         "## 出せなかったもの",
