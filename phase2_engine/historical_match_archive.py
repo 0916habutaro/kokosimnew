@@ -1278,6 +1278,17 @@ class HistoricalMatchArchive:
         return {"year": year, "competition_id": competition_id, "taken_on": row[0],
                 "schools": bytes(row[1]), "players": bytes(row[2]), "prune": bool(row[3])}
 
+    def competition_snapshot_schools(self, years) -> list[tuple[int, str, str, bytes]]:
+        """(年度, 大会ID, 取った日, 学校の値) の並び（選手の行は読まない）。"""
+        years = list(years)
+        if not years or not self.db_path.is_file():
+            return []
+        with closing(sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)) as conn:
+            conn.executescript(_SCHEMA)
+            return [(int(year), cid, taken_on, bytes(schools)) for year, cid, taken_on, schools in conn.execute(
+                f"SELECT year, competition_id, taken_on, schools FROM competition_snapshots "
+                f"WHERE year IN ({','.join('?' * len(years))}) ORDER BY year, competition_id", years)]
+
     def snapshots_to_prune(self, year: int) -> list[str]:
         """選手の行をまだ絞っていない都道府県の大会。"""
         if not self.db_path.is_file():

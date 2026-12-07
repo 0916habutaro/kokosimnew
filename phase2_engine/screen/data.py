@@ -3647,6 +3647,19 @@ class GameScreenData:
             row = self.service.competition_snapshot(self.session.slot_id, year, competition_id)
         return competition_snapshots.decode(row)
 
+    def local_ranks(self, years, school_ids, day: str) -> dict[str, int]:
+        """学校ID → ``day`` までに始まった最後の都道府県の大会の、始まったときの県内の順位
+        （``competition_snapshots.latest_local_ranks``。セーブ前の値は状態から）。"""
+        from .. import competition_snapshots
+
+        rows = [(cid, taken_on, competition_snapshots.unpack(schools))
+                for _, cid, taken_on, schools in self.service.competition_snapshot_schools(
+                    self.session.slot_id, years)]
+        for row in (getattr(self.state, "pending_snapshots", None) or {}).values():
+            if row["year"] in years:
+                rows.append((row["competition_id"], row["taken_on"], competition_snapshots.unpack(row["schools"])))
+        return competition_snapshots.latest_local_ranks(rows, self.service.repo, school_ids, day)
+
     def snapshot_now(self, year: int, competition_id: str) -> dict | None:
         """今日の値で同じ形をつくる（大会開始時の値を残していない今の年度の大会。保存しない）。"""
         from .. import competition_snapshots

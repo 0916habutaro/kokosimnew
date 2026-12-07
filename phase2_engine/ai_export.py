@@ -189,8 +189,9 @@ def match_table() -> Table:
         ("勝ち投手", "勝利投手の名前"),
         ("負け投手 player_id", "敗戦投手の選手ID"),
         ("負け投手", "敗戦投手の名前"),
-        ("先攻 強さの全国順位", "学校戦力.csv の総合力の全国順位（同じ時点）。出せないときは空欄"),
-        ("後攻 強さの全国順位", "同上"),
+        ("先攻 強さの順位（出場校の中）", "学校戦力.csv の総合力の、この大会の出場校の中の順位（同じ時点）。"
+         "出せないときは空欄"),
+        ("後攻 強さの順位（出場校の中）", "同上"),
         ("詳細", "記録の少ない試合の印。個人成績のない試合は「得点のみ」、得点の記録もない試合は「勝敗のみ」"),
     ])
 
@@ -227,8 +228,9 @@ def school_strength_table() -> Table:
         ("総合力", "学校の総合力（部員の能力から計算。高いほど強い）"),
         ("総合ランク", "総合力の段階（画面と同じS〜G。README の「学校の総合力」）"),
         *((label, f"学校の{label}の力（総合力と同じ尺度）") for _, label in SCHOOL_ABILITIES),
-        ("全国の順位", "総合力の全国の順位（全加盟校の中）"),
-        ("県内の順位", "総合力の都道府県の中の順位"),
+        ("出場校の中の順位", "総合力の、この大会の出場校（連合チームの構成校も1校ずつ）の中の順位"),
+        ("県内の順位", "総合力の都道府県の中の順位。都道府県の大会は出場校の中の順位と同じ。地区大会・全国大会は、"
+         "その学校が出た都道府県の大会のうち、この大会より前に始まった最後のものが始まったときの順位"),
         ("評判", "学校の評判のランク（README の「評判」）"),
         ("新入生の質", "その年度の新入生の入部品質（全国の平均が0、大きいほど良い選手が入る）"),
         ("部員数", "その時点の部員の数（夏の大会で引退した3年生を除く）"),
@@ -441,7 +443,7 @@ class CompetitionExport:
 
     def match_rows(self, details: dict) -> list[dict]:
         tiebreak = _tiebreak_inning(self.data)
-        ranks = self.national_ranks()
+        ranks = self.entrant_ranks()
         rows = []
         for row in self._matches():
             view = details.get(row.match_id)
@@ -461,8 +463,8 @@ class CompetitionExport:
                 "延長回数": innings - 9 if innings > 9 else None,
                 "タイブレーク": bool(tiebreak and innings >= tiebreak),
                 "コールド": (view or {}).get("called", ""),
-                "先攻 強さの全国順位": ranks.get(row.team1_id),
-                "後攻 強さの全国順位": ranks.get(row.team2_id),
+                "先攻 強さの順位（出場校の中）": ranks.get(row.team1_id),
+                "後攻 強さの順位（出場校の中）": ranks.get(row.team2_id),
                 "詳細": _detail_label(done, view, row),
             }
             for side, team in (("先攻", row.team1_id), ("後攻", row.team2_id)):
@@ -523,10 +525,18 @@ class CompetitionExport:
 
     # -- 学校の戦力・選手の能力 --
 
-    def national_ranks(self) -> dict[str, int]:
-        """学校ID → 総合力の全国順位（学校戦力.csv と同じ時点）。"""
+    def entrant_ranks(self) -> dict[str, int]:
+        """学校ID → 総合力の出場校の中の順位（学校戦力.csv と同じ時点）。"""
         schools = self.snapshot["schools"] if self.snapshot else {}
-        return {sid: row["national"] for sid, row in schools.items() if row.get("national")}
+        return {sid: row["rank"] for sid, row in schools.items() if row.get("rank")}
+
+    def local_ranks(self) -> dict[str, int]:
+        """学校ID → 県内の順位。都道府県の大会は出場校の中の順位、地区大会・全国大会は直前の都道府県の
+        大会が始まったときの順位（3月の選抜は、翌年度の春季県大会が先に始まっていればそちら）。"""
+        if self.competition.get("level") == "local":
+            return self.entrant_ranks()
+        return self.data.local_ranks((self.year, self.year + 1), self.snapshot_schools(),
+                                     self.snapshot["taken_on"])
 
     def snapshot_schools(self) -> list[str]:
         """値を残した学校（出場校の並び）。"""
@@ -539,6 +549,7 @@ class CompetitionExport:
             return []
         data = self.data
         unions = {school for team in self.teams for school in self.members_of(team) if len(self.members_of(team)) > 1}
+        local = self.local_ranks()
         rows = []
         for sid in self.snapshot_schools():
             school = self.snapshot["schools"][sid]
@@ -548,7 +559,7 @@ class CompetitionExport:
                 "学校名": data.names(sid),
                 "総合力": value.get("overall"), "総合ランク": school_rank(value.get("overall"), data.config),
                 **{label: value.get(key) for key, label in SCHOOL_ABILITIES},
-                "全国の順位": school["national"], "県内の順位": school["prefecture"],
+                "出場校の中の順位": school["rank"], "県内の順位": local.get(sid),
                 "評判": school["reputation"],
                 "新入生の質": _intake_quality(data, sid, self.year),
                 "部員数": school["members"],
@@ -851,7 +862,10 @@ def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
         f"- {VELOCITY_NOTE}",
         "- 学校の総合力は、部員の能力から計算した学校の強さです。段階は "
         + "・".join(f"{label} {minimum}以上" for label, minimum in data.config["ability_ranks"].items())
-        + "・G それ未満（画面と同じ）。全国の順位は全加盟校の中の順位です。",
+        + "・G それ未満（画面と同じ）。",
+        "- 学校戦力.csv の「出場校の中の順位」は、その大会の出場校の中での総合力の順位です（全国の順位は出していません）。"
+        "「県内の順位」は、都道府県の大会では出場校の中の順位と同じです。地区大会・甲子園・神宮では、"
+        "その学校が出た都道府県の大会のうち、この大会より前に始まった最後のもの（直前の県大会）が始まったときの順位です。",
         "- 評判は学校の人気・実績で、新入生の質に効きます。段階は " + _reputation_text(data) + "。",
         "- 新入生の質は全国の平均が0で、大きいほど能力の高い新入生が入ります（標準偏差はおよそ1）。",
         "",

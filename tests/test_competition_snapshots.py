@@ -109,9 +109,10 @@ class TakeTests(unittest.TestCase):
 
     def take(self, competitions, union_plans=None):
         state, repo = career(self.schools, self.members, {2026: season(competitions, union_plans)})
+        self.abilities = FakeAbilities()
         with mock.patch("game_core.roster_book.pack_abilities", packed_abilities):
             rows = snapshots.take(state, [(2026, cid) for cid in competitions],
-                                  abilities=FakeAbilities(), seed=7, repo=repo)
+                                  abilities=self.abilities, seed=7, repo=repo)
         return {key: snapshots.decode(row) for key, row in rows.items()}
 
     def test_starts_on_first_match_day_before_any_result(self):
@@ -127,15 +128,17 @@ class TakeTests(unittest.TestCase):
         row = taken[snapshots.snapshot_key(2026, "NATIONAL")]
         self.assertEqual(("2026-07-10", False), (row["taken_on"], row["prune"]))
         self.assertEqual(["S1", "S3"], list(row["schools"]))
+        # 計算するのは出場校だけ（全校の能力は出さない）
+        self.assertEqual([(2026, 7, ["S1", "S3"])], self.abilities.computed)
         # 予選のブロックの試合があとからできる学校も、出場校の一覧から取る
         later = self.take({"NATIONAL": competition(match("M1", DAY.isoformat(), "S1", "S3"), listed=("S2",))})
         self.assertEqual(["S2", "S1", "S3"], list(later[snapshots.snapshot_key(2026, "NATIONAL")]["schools"]))
         one = row["schools"]["S1"]
-        # 全国の順位は全校の中（S1 2人 > S2・S3 1人）、県内の順位は都道府県の中
-        self.assertEqual((1, 1, 2, "A", "C-S1", "監督 S1"),
-                         (one["national"], one["prefecture"], one["members"], one["reputation"],
-                          one["coach_id"], one["coach_name"]))
-        self.assertEqual((3, 1), (row["schools"]["S3"]["national"], row["schools"]["S3"]["prefecture"]))
+        # 順位は出場校の中（S1 2人 > S3 1人）
+        self.assertEqual((1, 2, "A", "C-S1", "監督 S1"),
+                         (one["rank"], one["members"], one["reputation"], one["coach_id"], one["coach_name"]))
+        self.assertEqual(2, row["schools"]["S3"]["rank"])
+        self.assertNotIn("national", one)
         players = {p["player_id"]: p for p in row["players"]}
         self.assertEqual(["P1", "P2", "P4"], list(players))
         self.assertEqual((bytes([50, 60]), True, None), (snapshots.ability_bytes(players["P1"]),
@@ -148,6 +151,23 @@ class TakeTests(unittest.TestCase):
         row = taken[snapshots.snapshot_key(2026, "LOCAL")]
         self.assertTrue(row["prune"])
         self.assertEqual(["S1", "S2", "S4"], list(row["schools"]))
+
+
+class LocalRanksTests(unittest.TestCase):
+    def test_latest_prefectural_start_before_the_day(self):
+        repo = SimpleNamespace(competitions={
+            "SPRING": {"competition_level": "local"}, "SUMMER": {"competition_level": "local"},
+            "REGIONAL": {"competition_level": "regional"}, "NEXT": {"competition_level": "local"}})
+        rows = [
+            ("SPRING", "2026-04-11", {"S1": {"rank": 3}, "S2": {"rank": 1}}),
+            ("SUMMER", "2026-07-04", {"S1": {"rank": 2}, "S2": {"rank": None}}),
+            ("REGIONAL", "2026-07-05", {"S1": {"rank": 9}}),           # 地区大会の順位は使わない
+            ("NEXT", "2026-08-20", {"S1": {"rank": 5}}),               # この大会より後に始まった県大会
+        ]
+        self.assertEqual({"S1": 2, "S2": 1},
+                         snapshots.latest_local_ranks(rows, repo, ["S1", "S2", "S3"], "2026-08-10"))
+        self.assertEqual({"S1": 3, "S2": 1},
+                         snapshots.latest_local_ranks(rows, repo, ["S1", "S2"], "2026-04-11"))
 
 
 class TakerTests(unittest.TestCase):
@@ -234,10 +254,11 @@ class ExportRowsTests(unittest.TestCase):
             prefectures={"13": "東京", "27": "大阪"},
             state=SimpleNamespace(rosters=SimpleNamespace(pitch_types=lambda: pitch_types)),
             _ability_ranking_config=lambda: ability_rankings.load_config(root),
+            local_ranks=lambda years, schools, day: {"S1": 2} if (years, day) == ((2026, 2027), "2026-07-10") else {},
         )
         snapshot = {
             "taken_on": "2026-07-10", "prune": False,
-            "schools": {"S1": {"values": {"overall": 60.0, "batting": 55.0}, "national": 3, "prefecture": 1,
+            "schools": {"S1": {"values": {"overall": 60.0, "batting": 55.0}, "rank": 3,
                                "reputation": "A", "members": 20, "coach_id": "C1", "coach_name": "監督"}},
             "players": [
                 {"school_id": "S1", "player_id": "P1", "name": "架空 一郎", "grade": 3, "hometown": "27",
@@ -251,6 +272,7 @@ class ExportRowsTests(unittest.TestCase):
         export = ai_export.CompetitionExport.__new__(ai_export.CompetitionExport)
         export.__dict__.update(
             data=data, year=2026, cid="C1", snapshot=snapshot, point="大会開始時（2026-07-10）",
+            competition={"level": "national"},
             teams=["S1"], season=SimpleNamespace(bench_members={"C1:S1": ("P1",)}),
             repo=SimpleNamespace(schools={"S1": {"prefecture_code": "13"}}),
         )
@@ -259,10 +281,15 @@ class ExportRowsTests(unittest.TestCase):
         with mock.patch.object(ai_export, "_intake_quality", return_value=0.5):
             strength = export.strength_rows()
         self.assertEqual(1, len(strength))
-        self.assertEqual(("大会開始時（2026-07-10）", 60.0, 55.0, 3, 1, "A", 20, "C1"),
-                         tuple(strength[0][k] for k in ("時点", "総合力", "打撃", "全国の順位", "県内の順位",
+        # 全国大会の県内の順位は、直前の県大会が始まったときの順位
+        self.assertEqual(("大会開始時（2026-07-10）", 60.0, 55.0, 3, 2, "A", 20, "C1"),
+                         tuple(strength[0][k] for k in ("時点", "総合力", "打撃", "出場校の中の順位", "県内の順位",
                                                         "評判", "部員数", "監督 coach_id")))
-        self.assertEqual({"S1": 3}, export.national_ranks())
+        self.assertEqual({"S1": 3}, export.entrant_ranks())
+        # 都道府県の大会は、出場校の中の順位がそのまま県内の順位
+        export.competition = {"level": "local"}
+        with mock.patch.object(ai_export, "_intake_quality", return_value=0.5):
+            self.assertEqual(3, export.strength_rows()[0]["県内の順位"])
         rows = {row["player_id"]: row for row in export.player_ability_rows(bands)}
         one, two = rows["P1"], rows["P2"]
         self.assertEqual(("有", "無"), (one["この大会のベンチ入り"], two["この大会のベンチ入り"]))

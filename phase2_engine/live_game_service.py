@@ -936,6 +936,10 @@ class LiveGameService:
         """履歴に書いた大会開始時の値（``competition_snapshots.take`` の形。なければ None）。"""
         return self._history_archive(slot_id).competition_snapshot(year, competition_id)
 
+    def competition_snapshot_schools(self, slot_id: str, years) -> list[tuple[int, str, str, bytes]]:
+        """履歴に書いた大会開始時の学校の値（年度, 大会ID, 取った日, 圧縮した学校の値）。"""
+        return self._history_archive(slot_id).competition_snapshot_schools(years)
+
     def _season_opener(self, rng_seed: int, rosters=None):
         """秋の大会の後に翌年度の大会表をつくって開く（年度の重なり）。"""
 

@@ -1,8 +1,9 @@
 """大会が始まるときの学校の戦力・選手の能力を残す（AI分析用の出力が読む。game_definition.md §6）。
 
 - 大会の最初の試合の日、その日の試合をする前に、出場校（連合チームの構成校も）の学校の戦力
-  （能力・全国と都道府県の順位・評判・部員数・監督）と、部員の能力（1項目1バイトを base64 にしたもの）・
-  怪我を残す
+  （能力・出場校の中の順位・評判・部員数・監督）と、部員の能力（1項目1バイトを base64 にしたもの）・
+  怪我を残す。計算するのはその大会の出場校だけ（全校の順位は出さない。都道府県の大会では出場校の中の
+  順位がそのまま県内の順位になる）
 - 都道府県の大会は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
   （学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
 - 残した値は年度の状態（``CareerState.pending_snapshots``）に置き、セーブのとき試合の履歴
@@ -111,8 +112,8 @@ def member_provider(season):
 def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
     """``due``（(年度, 大会ID) の並び）の今日の値。キー（``snapshot_key``）→ 保存する形。
 
-    ``abilities`` は画面と同じ ``SchoolAbilities``（名簿につないだもの）。全国・都道府県の順位を
-    出すので、全校の能力を計算する（部員が変わらない学校は前の結果を使う）。"""
+    ``abilities`` は画面と同じ ``SchoolAbilities``（名簿につないだもの。部員が変わらない学校は前の
+    結果を使う）。計算するのは出場校だけで、順位は出場校の中の順位。"""
     from .screen.ability_rankings import places, prospect_lookup
     from .screen.school_views import reputation_ranks
     from game_core.roster_book import pack_abilities
@@ -123,15 +124,6 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
         return {}
     day = career.current_date
     year = career.school_year
-    members = {sid: provider.members_on(sid, day) for sid in repo.schools}
-    values = abilities.compute(members, year, seed)
-    overall = {sid: value["overall"] for sid, value in values.items() if value}
-    national = places(overall)
-    by_prefecture: dict[str, dict] = {}
-    for sid, value in overall.items():
-        code = repo.schools.get(sid, {}).get("prefecture_code", "")
-        by_prefecture.setdefault(code, {})[sid] = value
-    local = {sid: place for group in by_prefecture.values() for sid, place in places(group).items()}
     reputation = career.reputation
     reputations = reputation_ranks(reputation.values, reputation.rank_labels) if reputation is not None else {}
     coaches = career.coaches
@@ -141,11 +133,14 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
     out = {}
     for season_year, cid in due:
         season = career.seasons[season_year]
+        members = {sid: provider.members_on(sid, day) for sid in entrant_schools(season, cid)}
+        values = abilities.compute(members, year, seed)
+        ranks = places({sid: value["overall"] for sid, value in values.items() if value})
         schools, players = {}, []
-        for sid in entrant_schools(season, cid):
+        for sid in members:
             coach = coaches.for_school(sid, on=day) if coaches is not None else None
             schools[sid] = {
-                "values": values.get(sid), "national": national.get(sid), "prefecture": local.get(sid),
+                "values": values.get(sid), "rank": ranks.get(sid),
                 "reputation": reputations.get(sid, ""), "members": len(members.get(sid, ())),
                 "coach_id": coach.coach_id if coach is not None else "",
                 "coach_name": coach.display_name if coach is not None else "",
@@ -211,3 +206,17 @@ class SnapshotTaker:
 def ability_bytes(player: dict) -> bytes:
     """選手の行の能力（``pack_abilities`` の並び）。"""
     return base64.b64decode(player["abilities"])
+
+
+def latest_local_ranks(rows, repo, school_ids, day: str) -> dict[str, int]:
+    """学校ID → その学校が出た都道府県の大会のうち、``day`` までに始まった最後のものの、始まったときの
+    出場校の中の順位（＝県内の順位）。``rows`` は (大会ID, 取った日, 学校の値) の並び。"""
+    wanted = set(school_ids)
+    latest: dict[str, tuple[str, int]] = {}
+    for cid, taken_on, schools in rows:
+        if taken_on > day or repo.competitions.get(cid, {}).get("competition_level") != LOCAL:
+            continue
+        for sid, school in schools.items():
+            if sid in wanted and school.get("rank") and taken_on >= latest.get(sid, ("", 0))[0]:
+                latest[sid] = (taken_on, school["rank"])
+    return {sid: rank for sid, (_, rank) in latest.items()}
