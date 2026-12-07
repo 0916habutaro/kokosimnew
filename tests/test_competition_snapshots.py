@@ -26,10 +26,11 @@ def match(match_id, day, team1, team2, status="pending"):
     return SimpleNamespace(match_id=match_id, match_date=day, team1_id=team1, team2_id=team2, status=status)
 
 
-def competition(*matches, entrants=()):
+def competition(*matches, entrants=(), listed=()):
     return SimpleNamespace(
         matches={row.match_id: row for row in matches},
-        runtime=SimpleNamespace(main_runtime=SimpleNamespace(entrant_school_ids=tuple(entrants))),
+        runtime=SimpleNamespace(entrant_school_ids=tuple(listed),
+                                main_runtime=SimpleNamespace(entrant_school_ids=tuple(entrants))),
     )
 
 
@@ -126,6 +127,9 @@ class TakeTests(unittest.TestCase):
         row = taken[snapshots.snapshot_key(2026, "NATIONAL")]
         self.assertEqual(("2026-07-10", False), (row["taken_on"], row["prune"]))
         self.assertEqual(["S1", "S3"], list(row["schools"]))
+        # 予選のブロックの試合があとからできる学校も、出場校の一覧から取る
+        later = self.take({"NATIONAL": competition(match("M1", DAY.isoformat(), "S1", "S3"), listed=("S2",))})
+        self.assertEqual(["S2", "S1", "S3"], list(later[snapshots.snapshot_key(2026, "NATIONAL")]["schools"]))
         one = row["schools"]["S1"]
         # 全国の順位は全校の中（S1 2人 > S2・S3 1人）、県内の順位は都道府県の中
         self.assertEqual((1, 1, 2, "A", "C-S1", "監督 S1"),

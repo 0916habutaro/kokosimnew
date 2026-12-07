@@ -49,14 +49,16 @@ def starts_on(scheduled, day: str) -> bool:
 
 
 def entrant_schools(season, competition_id: str) -> list[str]:
-    """大会に出る学校（本大会の出場校と組み合わせに入ったチーム。連合チームは構成校すべて）。"""
+    """大会に出る学校（大会の出場校の一覧・本大会の出場校・組み合わせに入ったチーム。連合チームは
+    構成校すべて）。予選のブロックの試合があとからできる大会でも、出場校の一覧には初めから入っている。"""
     from game_core.joint_teams import union_teams
 
     from .competition_records import main_runtime
 
     scheduled = season.competitions[competition_id]
     main = main_runtime(scheduled)
-    teams = dict.fromkeys(main.entrant_school_ids if main is not None else ())
+    teams = dict.fromkeys(getattr(scheduled.runtime, "entrant_school_ids", None) or ())
+    teams.update((team, None) for team in (main.entrant_school_ids if main is not None else ()))
     for row in scheduled.matches.values():
         teams.update((team, None) for team in (row.team1_id, row.team2_id) if team)
     unions = {team.lead: team.schools for team in union_teams(season, competition_id)}
