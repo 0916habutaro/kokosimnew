@@ -1,7 +1,8 @@
 """大会が始まるときの学校の戦力・選手の能力を残す（AI分析用の出力が読む。game_definition.md §6）。
 
 - 大会の最初の試合の日、その日の試合をする前に、出場校（連合チームの構成校も）の学校の戦力
-  （能力・全国と都道府県の順位・評判・部員数・監督）と、部員の能力（1項目1バイト）・怪我を残す
+  （能力・全国と都道府県の順位・評判・部員数・監督）と、部員の能力（1項目1バイトを base64 にしたもの）・
+  怪我を残す
 - 都道府県の大会は、大会が終わったらベスト8に入らなかった学校の選手の行を捨てる
   （学校の戦力は全校分を残す）。地区大会・全国大会は全員分を残す
 - 残した値は年度の状態（``CareerState.pending_snapshots``）に置き、セーブのとき試合の履歴
@@ -11,6 +12,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import zlib
@@ -25,7 +27,7 @@ def snapshot_key(year: int, competition_id: str) -> str:
 
 def pack(value) -> bytes:
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return zlib.compress(text.encode("utf-8"), 9)
+    return zlib.compress(text.encode("utf-8"), 6)
 
 
 def unpack(blob) -> object:
@@ -120,8 +122,7 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
     day = career.current_date
     year = career.school_year
     members = {sid: provider.members_on(sid, day) for sid in repo.schools}
-    abilities.compute(members, year, seed)
-    values, _ = abilities.get(members, year)
+    values = abilities.compute(members, year, seed)
     overall = {sid: value["overall"] for sid, value in values.items() if value}
     national = places(overall)
     by_prefecture: dict[str, dict] = {}
@@ -154,7 +155,7 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
                     "school_id": sid, "player_id": player.player_id, "name": player.display_name,
                     "grade": player.academic_year, "hometown": player.hometown_prefecture_code,
                     "throws": player.throws, "bats": player.bats, "position": player.primary_position,
-                    "abilities": list(pack_abilities(snapshot, pitch_types)),
+                    "abilities": base64.b64encode(pack_abilities(snapshot, pitch_types)).decode("ascii"),
                     "prospect": prospect(player),
                     "injury": [injury.start.isoformat(), injury.days, injury.severity] if injury else None,
                 })
@@ -178,10 +179,11 @@ class SnapshotTaker:
         self.weights = screen["school_overall_weights"]
         self._abilities = None
 
-    def abilities(self, rosters):
+    def abilities(self, rosters, *, fresh: bool = False):
+        """学校の能力の計算（画面も同じものを使う。``fresh`` なら前の結果を捨てる：能力の編集のあと）。"""
         from .screen.school_views import SchoolAbilities
 
-        if self._abilities is None:
+        if self._abilities is None or fresh:
             self._abilities = SchoolAbilities(self.config_root, self.weights, rosters=rosters)
         return self._abilities
 
@@ -202,3 +204,8 @@ class SnapshotTaker:
         if due:
             career.pending_snapshots.update(take(
                 career, due, abilities=self.abilities(career.rosters), seed=self.seed, repo=self.repo))
+
+
+def ability_bytes(player: dict) -> bytes:
+    """選手の行の能力（``pack_abilities`` の並び）。"""
+    return base64.b64decode(player["abilities"])

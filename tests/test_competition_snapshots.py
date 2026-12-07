@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 from datetime import date
 import pickle
 import tempfile
@@ -51,10 +52,8 @@ class FakeAbilities:
 
     def compute(self, members, year, seed):
         self.computed.append((year, seed, sorted(members)))
-
-    def get(self, members, year):
         return {sid: {"overall": float(len(players)), "batting": 1.0} if players else None
-                for sid, players in members.items()}, True
+                for sid, players in members.items()}
 
     def player(self, player, year, seed, *, day=None):
         return SimpleNamespace(pid=player.player_id)
@@ -135,8 +134,8 @@ class TakeTests(unittest.TestCase):
         self.assertEqual((3, 1), (row["schools"]["S3"]["national"], row["schools"]["S3"]["prefecture"]))
         players = {p["player_id"]: p for p in row["players"]}
         self.assertEqual(["P1", "P2", "P4"], list(players))
-        self.assertEqual(([50, 60], True, None), (players["P1"]["abilities"], players["P1"]["prospect"],
-                                                  players["P1"]["injury"]))
+        self.assertEqual((bytes([50, 60]), True, None), (snapshots.ability_bytes(players["P1"]),
+                                                         players["P1"]["prospect"], players["P1"]["injury"]))
         self.assertEqual(["2026-07-01", 20, 2], players["P2"]["injury"])
 
     def test_local_competition_is_marked_for_pruning_and_unions_add_partners(self):
@@ -238,10 +237,10 @@ class ExportRowsTests(unittest.TestCase):
                                "reputation": "A", "members": 20, "coach_id": "C1", "coach_name": "監督"}},
             "players": [
                 {"school_id": "S1", "player_id": "P1", "name": "架空 一郎", "grade": 3, "hometown": "27",
-                 "throws": "R", "bats": "L", "position": "SS", "abilities": list(values), "prospect": True,
+                 "throws": "R", "bats": "L", "position": "SS", "abilities": base64.b64encode(values).decode(), "prospect": True,
                  "injury": ["2026-07-01", 20, 2]},
                 {"school_id": "S1", "player_id": "P2", "name": "架空 二郎", "grade": 2, "hometown": "13",
-                 "throws": "L", "bats": "L", "position": "CF", "abilities": list(values), "prospect": False,
+                 "throws": "L", "bats": "L", "position": "CF", "abilities": base64.b64encode(values).decode(), "prospect": False,
                  "injury": None},
             ],
         }

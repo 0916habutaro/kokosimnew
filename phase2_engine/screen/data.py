@@ -3683,10 +3683,16 @@ class GameScreenData:
         return self.service.school_edits(self.session)
 
     def _new_abilities(self) -> SchoolAbilities:
+        rosters = getattr(self.state, "rosters", None) if self.session else None
+        taker = getattr(self.state, "snapshot_taker", None) if self.session else None
+        if (rosters is not None and taker is not None
+                and taker.weights == self.config["school_overall_weights"]):
+            # 大会開始時の値を取るのと同じ計算を使い回す（同じ日の学校の能力を2回計算しない）
+            return taker.abilities(rosters, fresh=True)
         return SchoolAbilities(
             self.config_root, self.config["school_overall_weights"],
             # 選手の能力はセーブに入った名簿から
-            rosters=getattr(self.state, "rosters", None) if self.session else None,
+            rosters=rosters,
         )
 
     def saves(self) -> dict:

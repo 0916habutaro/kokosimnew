@@ -69,21 +69,25 @@ class SchoolAbilities:
                 tuple((player.player_id, self._recovery(player, day), self._aptitude_version(player))
                       for player in players))
 
-    def compute(self, members: dict, year: int, team_seed: int) -> None:
-        """``members`` は学校ID → 部員（Player の並び）。
+    def compute(self, members: dict, year: int, team_seed: int) -> dict:
+        """``members`` は学校ID → 部員（Player の並び）。学校ID → 能力（9人に満たなければ None）を返す。
 
         途中で日付が進んでも、鍵（復帰の段階）と能力は計算を始めたときの日で出す。"""
         day = self.today()
+        out = {}
         for school_id, players in members.items():
             key = self._key(players, year, day)
             with self._lock:
                 cached = self._cache.get(school_id)
             if cached is not None and cached[0] == key:
+                out[school_id] = cached[1]
                 continue
             team = self.team(players, year, team_seed, day=day)
             values = self.values(team[0]) if team is not None else None
             with self._lock:
                 self._cache[school_id] = (key, values)
+            out[school_id] = values
+        return out
 
     def team(self, players, year: int, team_seed: int, *, day=None):
         """(学校の強さ, 選手の能力の並び)。9人に満たなければ None。"""

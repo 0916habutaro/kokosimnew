@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+from .competition_snapshots import ability_bytes
 from .screen.ability_rankings import player_summary
 from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
 from .screen.data import BASIS_LABELS
@@ -579,7 +580,7 @@ class CompetitionExport:
         for player in sorted(self.snapshot["players"], key=lambda p: order.get(p["school_id"], len(order))):
             sid = player["school_id"]
             code = self.repo.schools.get(sid, {}).get("prefecture_code", "")
-            values = ability_values(player["abilities"], pitch_types)
+            values = ability_values(ability_bytes(player), pitch_types)
             overall, reasons = player_summary(
                 values, player["position"], player["prospect"], config, lambda v: rank(v, bands))
             injury = injury_row(*player["injury"]) if player["injury"] else None
