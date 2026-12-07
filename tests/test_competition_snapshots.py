@@ -192,7 +192,10 @@ class PrefecturalRanksTests(unittest.TestCase):
         self.assertEqual({"S1": (2, 2026, "LOCAL"), "S2": (1, 2026, "SPRING")},
                          snapshots.latest_prefectural_ranks(rows, repo, ["S1", "S2", "S3"], "2026-08-10"))
         self.assertEqual({"S1": (3, 2026, "SPRING"), "S2": (1, 2026, "SPRING")},
-                         snapshots.latest_prefectural_ranks(rows, repo, ["S1", "S2"], "2026-04-11"))
+                         snapshots.latest_prefectural_ranks(rows, repo, ["S1", "S2"], "2026-04-12"))
+        # 同じ日に始まった県大会は「前」ではない（夏の甲子園と同じ日に始まる秋季県大会）
+        self.assertEqual({"S1": (2, 2026, "LOCAL"), "S2": (1, 2026, "SPRING")},
+                         snapshots.latest_prefectural_ranks(rows, repo, ["S1", "S2"], "2026-09-12"))
         # 秋季県大会（prefectural）の後の地区大会は、秋季県大会の順位
         self.assertEqual({"S1": (4, 2026, "AUTUMN"), "S2": (6, 2026, "AUTUMN")},
                          snapshots.latest_prefectural_ranks(rows, repo, ["S1", "S2"], "2026-10-20"))

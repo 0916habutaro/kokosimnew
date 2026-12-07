@@ -214,12 +214,13 @@ def ability_bytes(player: dict) -> bytes:
 
 
 def latest_prefectural_ranks(rows, repo, school_ids, day: str) -> dict[str, tuple[int, int, str]]:
-    """学校ID → (順位, 年度, 大会ID)。その学校が出た都道府県の大会のうち、``day`` までに始まった最後のものの、
-    始まったときの出場校の中の順位。``rows`` は (年度, 大会ID, 取った日, 学校の値) の並び。"""
+    """学校ID → (順位, 年度, 大会ID)。その学校が出た都道府県の大会のうち、``day`` より前に始まった最後のものの、
+    始まったときの出場校の中の順位（同じ日に始まった大会は使わない：夏の甲子園と同じ日に始まる秋季県大会など）。
+    ``rows`` は (年度, 大会ID, 取った日, 学校の値) の並び。"""
     wanted = set(school_ids)
     latest: dict[str, tuple[str, tuple[int, int, str]]] = {}
     for year, cid, taken_on, schools in rows:
-        if taken_on > day or not is_prefectural(repo, cid):
+        if taken_on >= day or not is_prefectural(repo, cid):
             continue
         for sid, school in schools.items():
             if sid in wanted and school.get("rank") and taken_on >= latest.get(sid, ("", None))[0]:
