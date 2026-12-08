@@ -437,8 +437,16 @@ class ReadmeTests(unittest.TestCase):
         export.point = "書き出した時点（2027-07-20）"
         self.assertIn("今の部員から計算した値です。学校戦力.csv・選手能力.csv の competition_id はこの大会（C1）",
                       ai_export.CompetitionExport.point_line(export))
+        # 値なし：理由は年度の違いと名簿がないことで分ける
         export.snapshot = None
-        self.assertIn("なし（", ai_export.CompetitionExport.point_line(export))
+        export.no_values_reason = lambda: ai_export.CompetitionExport.no_values_reason(export)
+        export.current = False
+        self.assertIn("今の年度の大会でもない", ai_export.CompetitionExport.point_line(export))
+        export.current = True
+        data.state.rosters = None
+        line = ai_export.CompetitionExport.point_line(export)
+        self.assertIn("選手の名簿がない", line)
+        self.assertNotIn("今の年度の大会でもない", line)
         # 能力・強さの見方は、学校戦力・選手能力を出したときだけ
         with mock.patch.object(ai_export, "single_prefecture_regions", lambda repo: single):
             self.assertNotIn("## 能力・強さの見方", ai_export.readme_text(export, tables[:2]))

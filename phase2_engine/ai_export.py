@@ -444,14 +444,21 @@ class CompetitionExport:
     def point_line(self) -> str:
         """README の学校の戦力・選手の能力の時点（大会開始時の値があるか、書き出した時点の値か、なしか）。"""
         if not self.snapshot:
-            return ("- 学校の戦力・選手の能力の時点：なし（この大会が始まるときの値を残しておらず、今の年度の大会でも"
-                    "ないので出していない）")
+            return f"- 学校の戦力・選手の能力の時点：なし（{self.no_values_reason()}）"
         if self.point.startswith("書き出した時点"):
             return (f"- 学校の戦力・選手の能力の時点：{self.point}。この大会が始まるときの値をまだ残していない"
                     "（大会が始まる前、またはゲーム開始前に始まった大会）ので、今の部員から計算した値です。"
                     f"学校戦力.csv・選手能力.csv の competition_id はこの大会（{self.cid}）")
         return (f"- 学校の戦力・選手の能力の時点：{self.point}。大会が始まる日の、その日の試合の前の値です"
                 "（都道府県の大会の選手は、大会が終わったらベスト8以上の学校だけ残す）")
+
+    def no_values_reason(self) -> str:
+        """学校戦力・選手能力を出せない理由（README）。"""
+        if self.current and getattr(self.data.state, "rosters", None) is None:
+            return "このセーブには選手の名簿がない（選手なしの進行）ので、能力の値を出していない"
+        if not self.current:
+            return "この大会が始まるときの値を残しておらず、今の年度の大会でもないので出していない"
+        return "この大会が始まるときの値を残しておらず、今の部員の値も取得できなかったので出していない"
 
     # -- 出場校 --
 
@@ -783,9 +790,7 @@ class CompetitionExport:
             key=lambda row: (order.get(row["school_id"], len(order)), -row["試合数"], row["player_id"]))
         coaches.rows = self.coach_rows()
         if not self.snapshot:
-            self.notes.append(
-                "学校戦力.csv・選手能力.csv：この大会が始まるときの値を残していないので出していない"
-                "（ゲーム開始前に始まった大会など）")
+            self.notes.append(f"学校戦力.csv・選手能力.csv：{self.no_values_reason()}")
         elif self.point.startswith("書き出した時点"):
             self.notes.append(
                 "学校戦力.csv・選手能力.csv・試合結果.csv の強さの順位は、大会が始まるときの値を残していない"
