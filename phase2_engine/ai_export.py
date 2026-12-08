@@ -757,12 +757,23 @@ class SchoolExport:
         self.today = data.state.current_date
         self.notes: list[str] = []
         self.years = sorted(data._years())
-        # (年度, 大会ID)：学校の画面と同じ年度ごとの成績から（連合チームで出た大会も）
-        self.competitions = [
-            (year, result["competition_id"])
-            for year in self.years
-            for result in sorted(data._results(year).get(school_id, ()), key=lambda r: r["first_date"])
-        ]
+        self.competitions = [(year, cid) for year in self.years for cid in self._competitions_of(year)]
+
+    def _competitions_of(self, year: int) -> list[str]:
+        """その年度に出た大会（始まった順）。学校の画面と同じ年度ごとの成績（試合をした大会。連合チームで
+        出た大会も）に、進行中の年度は組み合わせが決まってまだ試合をしていない大会も足す。"""
+        data, sid = self.data, self.school_id
+        first = {r["competition_id"]: r["first_date"] for r in data._results(year).get(sid, ())}
+        season = (getattr(data.state, "seasons", None) or {}).get(year)
+        for cid, scheduled in (season.competitions.items() if season is not None else ()):
+            if cid in first:
+                continue
+            team = next((union.lead for union in data._union_teams(year, cid) if sid in union.schools), sid)
+            days = [row.match_date or "9" for row in scheduled.matches.values() if team in (row.team1_id, row.team2_id)]
+            main = main_runtime(scheduled)
+            if days or (main is not None and team in main.entrant_school_ids):
+                first[cid] = min(days, default="9")
+        return sorted(first, key=lambda cid: (first[cid], cid))
 
     @property
     def name(self) -> str:
@@ -785,7 +796,10 @@ class SchoolExport:
             f"- 書き出した時点（ゲームの中の日付）：{self.today.isoformat()}",
             "- 学校の戦力・選手の能力の時点：出た大会ごとの大会開始時（大会が始まる日の、その日の試合の前の値）と、"
             "書き出した時点（今の部員）。都道府県の大会の選手は、ベスト8に残らなかった大会では残していない",
-            f"- 出た大会：{len(self.competitions)}",
+            f"- 出た大会：{len(self.competitions)}（組み合わせが決まってまだ試合をしていない大会も入れる）",
+            "- 試合結果.csv はこの学校の試合（相手の得点なども同じ行）。試合の個人成績.csv・選手成績.csv は"
+            "この学校の選手だけ（相手と、連合チームのほかの構成校の選手は入れない）",
+            "- 監督履歴.csv はこの学校での在任期間だけ（ほかの学校に移った後・移る前の在任期間は入れない）",
         ]
 
     def coach_ids(self) -> list[str]:
@@ -828,7 +842,7 @@ class SchoolExport:
             details = part.details()
             entrants.rows += part.entrant_rows()
             matches.rows += part.match_rows(details)
-            players.rows += part.player_match_rows(details)
+            players.rows += [row for row in part.player_match_rows(details) if row["school_id"] == sid]
             strength.rows += part.strength_rows()
             abilities.rows += part.player_ability_rows(bands)
             if not part.snapshot:
@@ -842,7 +856,7 @@ class SchoolExport:
         if getattr(data.state, "coaches", None) is None:
             self.notes.append("監督履歴.csv：このセーブには監督の記録がないので出していない")
         else:
-            coaches.rows = coach_rows(data, self.coach_ids())
+            coaches.rows = coach_rows(data, self.coach_ids(), school_ok=lambda school: school == sid)
         if missing:
             self.notes.append("学校戦力.csv・選手能力.csv：大会が始まるときの値を残していない大会（"
                               + "・".join(missing) + "。ゲーム開始前に始まった大会など）の行は出していない")
@@ -1083,14 +1097,17 @@ def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=No
     return rows
 
 
-def coach_rows(data, coach_ids) -> list[dict]:
-    """監督履歴.csv の行（監督の画面と同じ在任期間・大会の記録。``GameScreenData.coach_tenures``）。"""
+def coach_rows(data, coach_ids, *, school_ok=None) -> list[dict]:
+    """監督履歴.csv の行（監督の画面と同じ在任期間・大会の記録。``GameScreenData.coach_tenures``）。
+    ``school_ok`` を渡すと、その学校での在任期間だけ。"""
     labels = dict(COACH_RECORD_LABELS)
     rows = []
     for coach_id, person in data.coach_tenures(coach_ids).items():
         records = person["tournament_record"]["records"]
         abilities = {item["label"]: item["value"] for item in person["abilities"]}
         for period in person["periods"]:
+            if school_ok is not None and not school_ok(period["school_id"]):
+                continue
             start, end = period["start_date"], period["end_date"] or "9999"
 
             def within(day, period=period, start=start, end=end):
