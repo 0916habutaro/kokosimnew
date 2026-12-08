@@ -239,7 +239,7 @@ class PlayerStatRowsTests(unittest.TestCase):
 
 
 class TopRecordRowsTests(unittest.TestCase):
-    """大会別上位記録.csv：全国・地区大会はベスト8以上、都道府県の大会はベスト4以上。"""
+    """大会別上位記録.csv：全国・地区大会はベスト8以上、都道府県の大会はベスト4以上。確定した大会だけ。"""
 
     def test_rows_by_level(self):
         def result(cid, finish, day, **extra):
@@ -252,7 +252,7 @@ class TopRecordRowsTests(unittest.TestCase):
         }}
         data = SimpleNamespace(
             _results=lambda year: results[year], names=lambda sid: f"架空高{sid}", prefectures={"90": "架空県"},
-            competition_display_name=lambda year, cid: f"架空大会{cid}",
+            competition_display_name=lambda year, cid: f"架空大会{cid}", state=SimpleNamespace(seasons={}),
             service=SimpleNamespace(repo=SimpleNamespace(
                 schools={sid: {"prefecture_code": "90"} for sid in ("S1", "S2", "S3")},
                 competitions={"PREF": {"competition_level": "prefectural"}, "LOCAL": {"competition_level": "local"},
@@ -265,10 +265,15 @@ class TopRecordRowsTests(unittest.TestCase):
         # 学校で絞る
         self.assertEqual({"S2"}, {r["school_id"] for r in ai_export.top_record_rows(
             data, [2026], school_ok=lambda sid: sid == "S2")})
+        # 進行中の年度：記録の画面で「完了」でない大会（途中で敗れた学校）は入れない
+        data.state.seasons = {2026: object()}
+        with mock.patch.object(ai_export, "competition_status",
+                               lambda season, cid: "進行中" if cid == "KOSHIEN" else "完了"):
+            self.assertNotIn("KOSHIEN", {r["competition_id"] for r in ai_export.top_record_rows(data, [2026])})
 
 
 class YearRecordRowsTests(unittest.TestCase):
-    """年度別記録.csv：全国大会（夏の甲子園・選抜・神宮）に出た学校を、年度・大会の順に成績の上から。"""
+    """年度別記録.csv：全国大会（夏の甲子園・選抜・神宮）の本大会の出場校を起点に、大会の順・成績の上から。"""
 
     def test_rows(self):
         def result(cid, finish, score, day, **extra):
@@ -276,7 +281,7 @@ class YearRecordRowsTests(unittest.TestCase):
 
         results = {2026: {
             "S1": [result("PREF", "優勝", 1006, "2026-07-01"), result("SUMMER", "ベスト8", 3004, "2026-08-06"),
-                   result("SPRING", "優勝", 3006, "2027-03-19")],
+                   result("SPRING", "準決勝進出（勝ち残り）", 3005, "2027-03-19")],
             "S2": [result("SUMMER", "優勝", 3006, "2026-08-06"), result("JINGU", "2回戦敗退", 3002, "2026-11-14")],
             "S3": [result("SPRING", "1回戦敗退", 3001, "2027-03-20", union_lead="S4")],
             "S4": [result("SPRING", "1回戦敗退", 3001, "2027-03-20", union_lead="S4")],
@@ -284,11 +289,12 @@ class YearRecordRowsTests(unittest.TestCase):
         names = {"SUMMER": "第200回架空選手権大会", "SPRING": "第150回架空選抜大会", "JINGU": "第80回架空神宮大会"}
         data = SimpleNamespace(
             _results=lambda year: results[year], _years=lambda: [2026], names=lambda sid: f"架空高{sid}",
-            prefectures={"90": "架空県"}, state=SimpleNamespace(current_date=date(2027, 4, 1)),
+            prefectures={"90": "架空県"},
+            state=SimpleNamespace(current_date=date(2027, 3, 25), seasons={2026: SimpleNamespace(competitions={})}),
             competition_display_name=lambda year, cid: names.get(cid, cid),
             _basis_labels=lambda year, cid: {"S4": "21世紀枠"} if cid == "SPRING" else {},
             service=SimpleNamespace(repo=SimpleNamespace(
-                schools={sid: {"prefecture_code": "90"} for sid in ("S1", "S2", "S3", "S4")},
+                schools={sid: {"prefecture_code": "90"} for sid in ("S1", "S2", "S3", "S4", "S5")},
                 competitions={
                     "PREF": {"competition_level": "local", "competition_type": "summer_local_qualifier"},
                     "SUMMER": {"competition_level": "national", "competition_type": "national_championship"},
@@ -296,16 +302,27 @@ class YearRecordRowsTests(unittest.TestCase):
                     "JINGU": {"competition_level": "national", "competition_type": "national_autumn_championship"},
                 })))
         export = ai_export.HistoryExport(data)
-        competitions = export.national_competitions()
-        self.assertEqual([(2026, "SUMMER"), (2026, "JINGU"), (2026, "SPRING")], competitions)
-        rows = export.year_record_rows(competitions)
+        self.assertEqual([(2026, "SUMMER"), (2026, "JINGU"), (2026, "SPRING")], export.national_competitions())
+
+        def part(cid, teams, unions=None):
+            return SimpleNamespace(year=2026, cid=cid, teams=teams,
+                                   members_of=lambda team: (unions or {}).get(team, (team,)))
+
+        parts = [part("SUMMER", ["S1", "S2"]), part("JINGU", ["S2"]),
+                 # 選抜は進行中：S1 は勝ち残り、S5 は初戦前（成績なし）
+                 part("SPRING", ["S1", "S4", "S5"], {"S4": ("S4", "S3")})]
+        with mock.patch.object(ai_export, "competition_status",
+                               lambda season, cid: "進行中" if cid == "SPRING" else "完了"):
+            rows = export.year_record_rows(parts)
         self.assertEqual(
-            [("夏の甲子園", "第200回", "優勝", "S2", "一般"), ("夏の甲子園", "第200回", "ベスト8", "S1", "一般"),
-             ("神宮", "第80回", "2回戦敗退", "S2", "一般"), ("選抜", "第150回", "優勝", "S1", "一般"),
-             ("選抜", "第150回", "1回戦敗退", "S3", "21世紀枠"), ("選抜", "第150回", "1回戦敗退", "S4", "21世紀枠")],
-            [(r["大会"], r["回"], r["成績"], r["school_id"], r["出場枠"]) for r in rows])
+            [("夏の甲子園", "第200回", "優勝", "完了", "S2", "一般"), ("夏の甲子園", "第200回", "ベスト8", "完了", "S1", "一般"),
+             ("神宮", "第80回", "2回戦敗退", "完了", "S2", "一般"),
+             ("選抜", "第150回", "1回戦敗退", "進行中", "S3", "21世紀枠"),
+             ("選抜", "第150回", "1回戦敗退", "進行中", "S4", "21世紀枠"),
+             ("選抜", "第150回", "", "進行中", "S1", "一般"), ("選抜", "第150回", "", "進行中", "S5", "一般")],
+            [(r["大会"], r["回"], r["成績"], r["大会の状況"], r["school_id"], r["出場枠"]) for r in rows])
         self.assertEqual({name for name, _ in ai_export.year_record_table().columns}, set(rows[0]))
-        self.assertEqual("S4", rows[-2]["team_school_id"])
+        self.assertEqual("S4", rows[3]["team_school_id"])
 
 
 class CoachRowsTests(unittest.TestCase):

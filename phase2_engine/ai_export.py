@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 
 from .competition_snapshots import PREFECTURAL_LEVELS, ability_bytes, is_prefectural, single_prefecture_regions
+from .competition_history import competition_status
 from .competition_records import NATIONAL as NATIONAL_CATEGORIES
 from .school_year import school_year_of
 from .screen import player_records
@@ -287,7 +288,7 @@ def player_ability_table(bands) -> Table:
 
 def top_record_table() -> Table:
     return Table("大会別上位記録", "1行＝1大会×1校（ゲームの中の結果。全国・地区大会はベスト8以上、都道府県の大会は"
-                 "ベスト4以上）", [
+                 "ベスト4以上。結果が確定した大会だけで、進行中の大会は入れない：記録の画面と同じ）", [
         ("year", "年度"),
         ("competition_id", "大会のID"),
         ("大会名", "大会の名前"),
@@ -301,12 +302,15 @@ def top_record_table() -> Table:
 
 
 def year_record_table() -> Table:
-    return Table("年度別記録", "1行＝1年度×1大会×1校（夏の甲子園・選抜・神宮大会の本大会に出た学校。ゲームの中の結果だけ）", [
+    return Table("年度別記録", "1行＝1年度×1大会×1校（夏の甲子園・選抜・神宮大会の本大会に出た学校。組み合わせが決まって"
+                 "まだ試合をしていない学校も入れる。ゲームの中の結果だけ）", [
         ("year", "年度（選抜は秋と同じ年度。2026年度の選抜は2027年3月）"),
         ("competition_id", "大会のID"),
         ("大会", "夏の甲子園・選抜・神宮"),
         ("回", "大会の回（第◯回）"),
-        ("成績", "優勝・準優勝・ベスト4・ベスト8・2回戦敗退など"),
+        ("成績", "優勝・準優勝・ベスト4・ベスト8・2回戦敗退など。大会が終わっていなければ、敗れた学校だけ"
+         "（勝ち残っている学校・まだ試合をしていない学校は空欄）"),
+        ("大会の状況", "完了・進行中・未開催（記録の画面と同じ）"),
         ("school_id", "学校のID（連合チームの構成校も1校ずつ）"),
         ("学校名", "校名"),
         ("都道府県", "学校の都道府県"),
@@ -913,54 +917,77 @@ class HistoryExport:
         ]
 
     def national_competitions(self) -> list[tuple[int, str]]:
-        """(年度, 大会ID)：全国大会のうち、試合のあった大会（年度ごとに始まった順）。"""
+        """(年度, 大会ID)：全国大会のうち、試合のあった大会と、進行中の年度で組み合わせが決まった大会
+        （年度ごとに始まった順）。"""
         out = []
+        seasons = getattr(self.data.state, "seasons", None) or {}
+        national = lambda cid: self.repo.competitions.get(cid, {}).get("competition_level") == "national"
         for year in self.years:
             first: dict[str, str] = {}
             for results in self.data._results(year).values():
                 for result in results:
-                    cid = result["competition_id"]
-                    if self.repo.competitions.get(cid, {}).get("competition_level") == "national":
+                    if national(result["competition_id"]):
+                        cid = result["competition_id"]
                         first[cid] = min(first.get(cid, "9"), result["first_date"])
+            season = seasons.get(year)
+            for cid, scheduled in (season.competitions.items() if season is not None else ()):
+                if cid in first or not national(cid):
+                    continue
+                main = main_runtime(scheduled)
+                days = [row.match_date or "9" for row in scheduled.matches.values() if row.team1_id or row.team2_id]
+                if days or (main is not None and main.entrant_school_ids):
+                    first[cid] = min(days, default="9")
             out += [(year, cid) for cid in sorted(first, key=lambda cid: (first[cid], cid))]
         return out
 
-    def year_record_rows(self, competitions) -> list[dict]:
+    def status(self, year: int, cid: str) -> str:
+        """大会の状況（記録の画面と同じ）。閉じた年度は「完了」。"""
+        season = (getattr(self.data.state, "seasons", None) or {}).get(year)
+        return competition_status(season, cid) if season is not None else "完了"
+
+    def year_record_rows(self, parts) -> list[dict]:
+        """年度別記録.csv の行。``parts`` は全国大会ごとの ``CompetitionExport``（出場チームの起点）。"""
         data = self.data
         rows = []
-        for year, cid in competitions:
+        for part in parts:
+            year, cid = part.year, part.cid
             labels = data._basis_labels(year, cid)
             name = data.competition_display_name(year, cid)
             series = NATIONAL_SERIES.get(self.repo.competitions[cid].get("competition_type", ""), "")
+            status = self.status(year, cid)
+            results = data._results(year)
             found = []
-            for sid, results in data._results(year).items():
-                for result in results:
-                    if result["competition_id"] != cid:
-                        continue
-                    team = result.get("union_lead") or sid
+            for order, team in enumerate(part.teams):
+                for sid in part.members_of(team):
+                    result = next((r for r in results.get(sid, ()) if r["competition_id"] == cid), None)
+                    # 大会が終わるまでは、敗れた学校の成績だけ（勝ち残り・初戦前は空欄）
+                    decided = result is not None and (status == "完了" or "勝ち残り" not in result["finish"])
                     code = self.repo.schools.get(sid, {}).get("prefecture_code", "")
-                    found.append((-result["score"], sid, {
+                    found.append((-result["score"] if decided else 1, order, sid, {
                         "year": year, "competition_id": cid, "大会": series, "回": record_edition(name),
-                        "成績": result["finish"], "school_id": sid, "学校名": data.names(sid),
+                        "成績": result["finish"] if decided else "", "大会の状況": status,
+                        "school_id": sid, "学校名": data.names(sid),
                         "都道府県": data.prefectures.get(code, ""), "出場枠": labels.get(team, "一般"),
                         "team_school_id": team,
                     }))
-            rows += [row for *_, row in sorted(found, key=lambda item: item[:2])]
+            rows += [row for *_, row in sorted(found, key=lambda item: item[:3])]
         return rows
 
     def tables(self, bands=None) -> list[Table]:
         data = self.data
         out = [school_master_table(), year_record_table(), top_record_table(), entrant_table()]
         master, records, top, entrants = out
-        competitions = self.national_competitions()
-        records.rows = self.year_record_rows(competitions)
-        top.rows = top_record_rows(data, self.years, competition_ok=lambda result: self.repo.competitions.get(
-            result["competition_id"], {}).get("competition_level") in STAGE_NAMES)
-        for year, cid in competitions:
+        parts = []
+        for year, cid in self.national_competitions():
             try:
-                entrants.rows += CompetitionExport(data, year, cid).entrant_rows()
+                parts.append(CompetitionExport(data, year, cid))
             except ValueError:
                 continue
+        records.rows = self.year_record_rows(parts)
+        top.rows = top_record_rows(data, self.years, competition_ok=lambda result: self.repo.competitions.get(
+            result["competition_id"], {}).get("competition_level") in STAGE_NAMES)
+        for part in parts:
+            entrants.rows += part.entrant_rows()
         schools = dict.fromkeys(row["school_id"] for table in (records, top, entrants) for row in table.rows)
         for row in entrants.rows:
             schools.update(dict.fromkeys(filter(None, row["連合の構成校"].split("／"))))
@@ -1066,8 +1093,18 @@ STAGE_NAMES = {"national": "全国", "regional": "地区"}
 
 def top_record_rows(data, years, *, school_ok=None, competition_ok=None) -> list[dict]:
     """大会別上位記録.csv の行（学校の画面・記録の画面と同じ年度ごとの成績 ``_results`` から）。
-    都道府県の大会（夏の地方大会・春季・秋季の県大会）はベスト4以上、ほかはベスト8以上。"""
+    都道府県の大会（夏の地方大会・春季・秋季の県大会）はベスト4以上、ほかはベスト8以上。結果が確定した大会だけ。"""
     repo = data.service.repo
+    seasons = getattr(data.state, "seasons", None) or {}
+    decided = {}
+
+    def is_decided(year, cid):
+        # 記録の画面と同じ確定した結果だけ（進行中の大会の途中で敗れた学校は入れない）。閉じた年度は確定
+        if (year, cid) not in decided:
+            season = seasons.get(year)
+            decided[year, cid] = season is None or competition_status(season, cid) == "完了"
+        return decided[year, cid]
+
     rows = []
     for year in years:
         for sid, results in data._results(year).items():
@@ -1077,6 +1114,8 @@ def top_record_rows(data, years, *, school_ok=None, competition_ok=None) -> list
                 level = repo.competitions.get(result["competition_id"], {}).get("competition_level", "")
                 best = TOP_FINISHES[:3] if level in PREFECTURAL_LEVELS else TOP_FINISHES
                 if result["finish"] not in best or (competition_ok is not None and not competition_ok(result)):
+                    continue
+                if not is_decided(year, result["competition_id"]):
                     continue
                 code = repo.schools.get(sid, {}).get("prefecture_code", "")
                 rows.append({
