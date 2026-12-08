@@ -367,9 +367,32 @@ class CoachRowsTests(unittest.TestCase):
         label = ai_export.COACH_ABILITY_LABELS[0][1]
         self.assertEqual(50, first[label])
         self.assertEqual({name for name, _ in ai_export.coach_table().columns}, set(first))
+        # 書き出した大会が甲子園で初戦の前：今の在任期間の出場回数に足す（同じ大会は2回数えない）
+        upcoming = ai_export.coach_rows(data, ["C1"], upcoming={("C1", "S2"): (2027, "K4"), ("C1", "S1"): (2026, "K9")})
+        # S1 の在任期間は終わっているので足さない。S2（在任中）は K3 に K4 を足して2
+        self.assertEqual([2, 2], [row["在任中の甲子園出場回数"] for row in upcoming])
+        self.assertEqual(1, ai_export.coach_rows(data, ["C1"], upcoming={("C1", "S2"): (2027, "K3")})[1][
+            "在任中の甲子園出場回数"])
         # 学校の範囲：その学校での在任期間だけ
         self.assertEqual(["S1"], [row["school_id"] for row in ai_export.coach_rows(
             data, ["C1"], school_ok=lambda school: school == "S1")])
+
+
+class AbilityColumnTests(unittest.TestCase):
+    def test_holders_per_item(self):
+        """能力の列の説明は項目ごと。投手だけ・捕手だけの能力はその項目にだけ書く（画面の定義から）。"""
+        bands = json.loads((ROOT / "config" / "abilities" / "ability_scale_v1.json")
+                           .read_text(encoding="utf-8"))["display_bands"]
+        columns = dict(ai_export.player_ability_table(bands).columns)
+        pitcher = ai_export.PITCHER_LABELS[1][1]
+        catcher = ai_export.CATCHER_LABELS[0][1]
+        batter = ai_export.BATTER_LABELS[0][1]
+        self.assertIn("投手の選手だけ", columns[pitcher])
+        self.assertIn("投手の選手だけ", columns[f"{pitcher}_段階"])
+        self.assertIn("捕手の選手だけ", columns[catcher])
+        self.assertIn("全員", columns[batter])
+        self.assertNotIn("だけ", columns[batter] + columns[f"{batter}_段階"])
+        self.assertIn("km/h", columns[ai_export.PITCHER_LABELS[0][1]])
 
 
 class ReadmeTests(unittest.TestCase):
@@ -387,6 +410,8 @@ class ReadmeTests(unittest.TestCase):
             competition={"level": "local", "status_label": "開催中"}, notes=["古い年度の能力は出していない"],
             point="大会開始時（2027-07-10）", title="架空大会（2027年度）",
         )
+        export.snapshot = {"taken_on": "2027-07-10"}
+        export.point_line = lambda: ai_export.CompetitionExport.point_line(export)
         export.scope_lines = lambda: ai_export.CompetitionExport.scope_lines(export)
         tables = [ai_export.school_master_table(), ai_export.match_table(), ai_export.school_strength_table()]
         tables[0].rows = [{}]
@@ -404,8 +429,16 @@ class ReadmeTests(unittest.TestCase):
             "## 出せなかったもの", "古い年度の能力は出していない",                     # 6. 出せなかったもの
             "架空県の春季・秋季の地区大会）は県大会と同じに扱い", "2026年度）の春の地区大会",  # 直前の県大会
             "連合チームは team_school_id",                                            # 連合チームの結び付け
+            "まだ決まっていない", "保存していない", "当てはまらない",                    # 空欄の3つの意味
+            "大会が始まる日の、その日の試合の前の値です",                               # 大会開始時の値の説明
         ):
             self.assertIn(item, text)
+        # 書き出した時点の値（大会開始時の値がない今の年度の大会）・値なしは、時点の説明を分ける
+        export.point = "書き出した時点（2027-07-20）"
+        self.assertIn("今の部員から計算した値です。学校戦力.csv・選手能力.csv の competition_id はこの大会（C1）",
+                      ai_export.CompetitionExport.point_line(export))
+        export.snapshot = None
+        self.assertIn("なし（", ai_export.CompetitionExport.point_line(export))
         # 能力・強さの見方は、学校戦力・選手能力を出したときだけ
         with mock.patch.object(ai_export, "single_prefecture_regions", lambda repo: single):
             self.assertNotIn("## 能力・強さの見方", ai_export.readme_text(export, tables[:2]))
