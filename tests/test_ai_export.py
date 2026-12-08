@@ -316,6 +316,31 @@ class FeederTests(unittest.TestCase):
                                "B3": block("B3", winner_source("B1"), winner_source("B2"))}]}
         self.assertEqual({"SF1": "F", "SF2": "F", "B1": "B3", "B2": "B3"}, winner_next_matches(runtime))
 
+    def test_winner_next_matches_after_redraw(self):
+        """抽選で組む回戦へ進む試合：抽選の前は空欄、抽選の後は勝者が入った試合（最初の組み合わせではない）。"""
+        from phase2_engine.tournament_runtime import MainTournamentRuntimeState, RuntimeBracketMatch
+
+        def match(match_id, round_no, following="", team1="", team2="", winner=""):
+            return RuntimeBracketMatch(match_id=match_id, competition_id="C", stage_id="S", round_no=round_no,
+                                       round_name="", match_no_in_round=1, next_match_id=following,
+                                       team1=team1, team2=team2, winner=winner)
+
+        matches = {m.match_id: m for m in (
+            match("R1-1", 1, "R2-1", "A", "B", "A"), match("R1-2", 1, "R2-1", "C", "D", "D"),
+            match("R1-3", 1, "R2-2", "E", "F", "E"), match("R1-4", 1, "R2-2", "G", "H"),
+            match("R2-1", 2, "F"), match("R2-2", 2, "F"), match("F", 3))}
+        state = SimpleNamespace(matches=matches, redraw_rounds={2: 1},
+                                match_ids_by_round={1: ["R1-1", "R1-2", "R1-3", "R1-4"], 2: ["R2-1", "R2-2"], 3: ["F"]})
+        links = MainTournamentRuntimeState.winner_next_matches
+        # 抽選の前（1回戦が終わっていない）：抽選で組む2回戦へ進む試合は空欄
+        self.assertEqual({"R2-1": "F", "R2-2": "F"}, links(state))
+        # 抽選の後：A と E、D と G が対戦（最初の組み合わせの R2-1〈A・D〉とは違う）
+        matches["R1-4"].winner = "G"
+        matches["R2-1"].team1, matches["R2-1"].team2 = "A", "E"
+        matches["R2-2"].team1, matches["R2-2"].team2 = "D", "G"
+        self.assertEqual({"R1-1": "R2-1", "R1-2": "R2-2", "R1-3": "R2-1", "R1-4": "R2-2", "R2-1": "F", "R2-2": "F"},
+                         links(state))
+
 
 class TopRecordRowsTests(unittest.TestCase):
     """大会別上位記録.csv：全国・地区大会はベスト8以上、都道府県の大会はベスト4以上。確定した大会だけ。"""
