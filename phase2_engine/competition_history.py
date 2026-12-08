@@ -14,7 +14,18 @@ def result_main(scheduled):
     return main
 
 
-def best8_record(season, cid, name=''):
+def results_decided(scheduled) -> bool:
+    """大会の結果が確定したか（記録の画面の「完了」：大会も本大会も終わった）。"""
+    main = result_main(scheduled) if scheduled is not None else None
+    return scheduled is not None and scheduled.is_complete and main is not None and main.is_complete
+
+
+def competition_status(season, cid) -> str:
+    """記録の画面と同じ大会の状況：「完了」「進行中」「未開催」「記録なし」（終わったが本大会の確定結果がない）。"""
+    return _status_and_start(season, cid)[0]
+
+
+def _status_and_start(season, cid) -> tuple[str, str]:
     scheduled = season.competitions.get(cid)
     calendar = season.calendar_rows.get(cid, {})
     days = [calendar.get('start_date', '')]
@@ -23,16 +34,22 @@ def best8_record(season, cid, name=''):
         days += [m.match_date for m in scheduled.matches.values()]
     start = min(filter(None, days), default='')
     today = season.current_date.isoformat()
-    main = result_main(scheduled) if scheduled is not None else None
-    complete = scheduled is not None and scheduled.is_complete
-    if complete and main is not None and main.is_complete:
-        status = '完了'
-    elif ((scheduled is not None and any(
+    if results_decided(scheduled):
+        return '完了', start
+    if scheduled is not None and scheduled.is_complete:
+        return '記録なし', start  # MAINの確定結果がないものを試合から推測しない
+    if ((scheduled is not None and any(
             m.status != 'pending' or m.match_date <= today for m in scheduled.matches.values()))
-          or (start and start <= today)):
-        status = '進行中'
-    else:
-        status = '未開催'
+            or (start and start <= today)):
+        return '進行中', start
+    return '未開催', start
+
+
+def best8_record(season, cid, name=''):
+    scheduled = season.competitions.get(cid)
+    calendar = season.calendar_rows.get(cid, {})
+    main = result_main(scheduled) if scheduled is not None else None
+    status, start = _status_and_start(season, cid)
     groups = {finish: [] for finish in FINISHES}
     if status == '完了':
         ids = ([main.champion_school_id], [main.runner_up_school_id],
@@ -58,8 +75,6 @@ def best8_record(season, cid, name=''):
                 if sid in places and finish == 'ベスト4':
                     entry['place'] = places[sid]
                 groups[finish].append(entry)
-    elif complete:
-        status = '記録なし'  # MAINの確定結果がないものを試合から推測しない
     return {'school_year': season.year, 'competition_id': cid,
             'competition_name': name or (scheduled.competition_name if scheduled else ''),
             'status': status, 'groups': groups}

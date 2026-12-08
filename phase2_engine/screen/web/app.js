@@ -434,7 +434,8 @@ const RECORDS_TABS = [["year", "年度別記録"], ["best8", "大会別ベスト
 function recordsTabs() {
   return `<div class="tabs">${RECORDS_TABS.map(([key, label]) =>
     `<button class="tab ${state.recordsTab === key ? "on" : ""}" data-records-tab="${key}">${label}</button>`).join("")}</div>
-    <button class="btn small csv-out" type="button" data-records-csv>CSVに出力</button>`;
+    <button class="btn small csv-out" type="button" data-records-csv>CSVに出力</button>
+    <button class="btn small ai-out" type="button" data-records-ai title="ゲームの中の全年度の甲子園・神宮・地区大会の上位の記録">AI分析用に出力</button>`;
 }
 
 function bindRecordsTabs(content) {
@@ -443,6 +444,7 @@ function bindRecordsTabs(content) {
     renderPage();
   }));
   content.querySelectorAll("[data-records-csv]").forEach((button) => button.addEventListener("click", () => exportRecordsCsv(content)));
+  content.querySelectorAll("[data-records-ai]").forEach((button) => button.addEventListener("click", () => exportAi("history", {})));
 }
 
 // ---- 記録：CSVに出力 ----
