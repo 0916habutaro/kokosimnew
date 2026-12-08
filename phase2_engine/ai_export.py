@@ -31,6 +31,7 @@ from .screen.coach_views import ABILITY_LABELS as COACH_ABILITY_LABELS
 from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
 from .screen.data import BASIS_LABELS
 from .screen.koshien_records import actual_history
+from .screen.record_filters import edition as record_edition
 from .screen.player_views import (
     ABILITY_NAMES,
     BATTER_LABELS,
@@ -295,6 +296,21 @@ def top_record_table() -> Table:
         ("school_id", "学校のID（連合チームの構成校も1校ずつ）"),
         ("学校名", "校名"),
         ("都道府県", "学校の都道府県"),
+        ("team_school_id", "大会に出たチームの代表校のID（連合でなければ school_id と同じ）"),
+    ])
+
+
+def year_record_table() -> Table:
+    return Table("年度別記録", "1行＝1年度×1大会×1校（夏の甲子園・選抜・神宮大会の本大会に出た学校。ゲームの中の結果だけ）", [
+        ("year", "年度（選抜は秋と同じ年度。2026年度の選抜は2027年3月）"),
+        ("competition_id", "大会のID"),
+        ("大会", "夏の甲子園・選抜・神宮"),
+        ("回", "大会の回（第◯回）"),
+        ("成績", "優勝・準優勝・ベスト4・ベスト8・2回戦敗退など"),
+        ("school_id", "学校のID（連合チームの構成校も1校ずつ）"),
+        ("学校名", "校名"),
+        ("都道府県", "学校の都道府県"),
+        ("出場枠", "一般・21世紀枠・神宮枠（21世紀枠・神宮枠は選抜だけ）"),
         ("team_school_id", "大会に出たチームの代表校のID（連合でなければ school_id と同じ）"),
     ])
 
@@ -866,6 +882,98 @@ class SchoolExport:
         return out
 
 
+class HistoryExport:
+    """ゲームの中の全年度の、全国大会（夏の甲子園・選抜・神宮）と地区大会の上位の記録（記録の画面）。
+
+    実際の記録（ゲーム開始前）は行に入れない。甲子園の出場回数だけ「通算出場回数（実際）」の列に出す。"""
+
+    def __init__(self, data):
+        self.data = data
+        self.repo = data.service.repo
+        self.today = data.state.current_date
+        self.notes: list[str] = []
+        self.years = sorted(data._years())
+
+    @property
+    def scope_name(self) -> str:
+        return "記録"
+
+    @property
+    def title(self) -> str:
+        return "記録（全年度）"
+
+    def scope_lines(self) -> list[str]:
+        years = f"{self.years[0]}〜{self.years[-1]}年度" if self.years else "なし"
+        return [
+            f"- 範囲：ゲームの中の全年度（{years}）の、夏の甲子園・選抜・明治神宮大会の記録と、"
+            "全国大会・地区大会のベスト8以上",
+            f"- 書き出した時点（ゲーム内の日付）：{self.today.isoformat()}",
+            "- ゲーム開始前の実際の記録は行に入れていません（甲子園の出場回数だけ、大会出場校.csv の"
+            "「通算出場回数（実際）」に出します）。",
+        ]
+
+    def national_competitions(self) -> list[tuple[int, str]]:
+        """(年度, 大会ID)：全国大会のうち、試合のあった大会（年度ごとに始まった順）。"""
+        out = []
+        for year in self.years:
+            first: dict[str, str] = {}
+            for results in self.data._results(year).values():
+                for result in results:
+                    cid = result["competition_id"]
+                    if self.repo.competitions.get(cid, {}).get("competition_level") == "national":
+                        first[cid] = min(first.get(cid, "9"), result["first_date"])
+            out += [(year, cid) for cid in sorted(first, key=lambda cid: (first[cid], cid))]
+        return out
+
+    def year_record_rows(self, competitions) -> list[dict]:
+        data = self.data
+        rows = []
+        for year, cid in competitions:
+            labels = data._basis_labels(year, cid)
+            name = data.competition_display_name(year, cid)
+            series = NATIONAL_SERIES.get(self.repo.competitions[cid].get("competition_type", ""), "")
+            found = []
+            for sid, results in data._results(year).items():
+                for result in results:
+                    if result["competition_id"] != cid:
+                        continue
+                    team = result.get("union_lead") or sid
+                    code = self.repo.schools.get(sid, {}).get("prefecture_code", "")
+                    found.append((-result["score"], sid, {
+                        "year": year, "competition_id": cid, "大会": series, "回": record_edition(name),
+                        "成績": result["finish"], "school_id": sid, "学校名": data.names(sid),
+                        "都道府県": data.prefectures.get(code, ""), "出場枠": labels.get(team, "一般"),
+                        "team_school_id": team,
+                    }))
+            rows += [row for *_, row in sorted(found, key=lambda item: item[:2])]
+        return rows
+
+    def tables(self, bands=None) -> list[Table]:
+        data = self.data
+        out = [school_master_table(), year_record_table(), top_record_table(), entrant_table()]
+        master, records, top, entrants = out
+        competitions = self.national_competitions()
+        records.rows = self.year_record_rows(competitions)
+        top.rows = top_record_rows(data, self.years, competition_ok=lambda result: self.repo.competitions.get(
+            result["competition_id"], {}).get("competition_level") in STAGE_NAMES)
+        for year, cid in competitions:
+            try:
+                entrants.rows += CompetitionExport(data, year, cid).entrant_rows()
+            except ValueError:
+                continue
+        schools = dict.fromkeys(row["school_id"] for table in (records, top, entrants) for row in table.rows)
+        for row in entrants.rows:
+            schools.update(dict.fromkeys(filter(None, row["連合の構成校"].split("／"))))
+        master.rows = school_master_rows(data, list(schools), data._current_year())
+        self.notes.append("大会出場校.csv は全国大会（夏の甲子園・選抜・神宮）だけ。地区大会・都道府県の大会の出場校は、"
+                          "大会の範囲の書き出し（大会の画面）で出せます")
+        return out
+
+
+NATIONAL_SERIES = {"national_championship": "夏の甲子園", "national_invitational": "選抜",
+                   "national_autumn_championship": "神宮"}
+
+
 # ---- 行の組み立て（画面のデータから） ----
 
 
@@ -1261,18 +1369,10 @@ def _single_region_text(export: CompetitionExport) -> str:
             "その大会の出場校の中の順位（その都道府県だけの大会の中の順位）を使います。")
 
 
-def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
+def ability_notes(export, bands) -> list[str]:
+    """README の「能力・強さの見方」（学校戦力・選手能力を出したときだけ）。"""
     data = export.data
-    bands = data._player_bands()
-    lines = [
-        f"# AI分析用データ：{export.title}",
-        "",
-        GAME_PREMISE,
-        "## 書き出した範囲と時点",
-        "",
-        *export.scope_lines(),
-        "",
-        YEAR_RULES,
+    return [
         "## 能力・強さの見方",
         "",
         f"- 選手の能力は1〜100。段階は {band_text(bands)}（画面と同じ）。Sはプロ注目の選手だけで、"
@@ -1292,6 +1392,26 @@ def readme_text(export: CompetitionExport, tables: list[Table]) -> str:
         "- 評判は学校の人気・実績で、新入生の質に効きます。段階は " + _reputation_text(data) + "。",
         "- 新入生の質は全国の平均が0で、大きいほど能力の高い新入生が入ります（標準偏差はおよそ1）。",
         "",
+    ]
+
+
+def readme_text(export, tables: list[Table]) -> str:
+    data = export.data
+    bands = data._player_bands()
+    lines = [
+        f"# AI分析用データ：{export.title}",
+        "",
+        GAME_PREMISE,
+        "## 書き出した範囲と時点",
+        "",
+        *export.scope_lines(),
+        "",
+        YEAR_RULES,
+    ]
+    written = {table.name for table in tables}
+    if written & {"学校戦力", "選手能力"}:
+        lines += ability_notes(export, bands)
+    lines += [
         "## 出したファイル",
         "",
     ]
@@ -1343,6 +1463,14 @@ def export_competition(data, school_year, competition_id: str, parent) -> dict:
     return write_export(parent, name, tables, lambda written: readme_text(export, written))
 
 
+def export_history(data, parent) -> dict:
+    """歴史の範囲（記録の画面）を ``parent`` の中のフォルダに書く。書いたフォルダとファイルを返す。"""
+    export = HistoryExport(data)
+    tables = export.tables()
+    name = folder_name(export.scope_name, export.today.isoformat())
+    return write_export(parent, name, tables, lambda written: readme_text(export, written))
+
+
 def export_school(data, school_id: str, parent) -> dict:
     """学校の範囲を ``parent`` の中のフォルダに書く。書いたフォルダとファイルを返す。"""
     export = SchoolExport(data, school_id)
@@ -1355,11 +1483,12 @@ SCOPES = {
     "competition": lambda data, params, parent: export_competition(
         data, params.get("school_year"), params.get("competition_id", ""), parent),
     "school": lambda data, params, parent: export_school(data, params.get("school_id", ""), parent),
+    "history": lambda data, params, parent: export_history(data, parent),
 }
 
 
 def export(data, scope: str, params: dict, parent) -> dict:
-    """画面の「AI分析用に出力」の入口。``scope`` は範囲（``competition``・``school``）。"""
+    """画面の「AI分析用に出力」の入口。``scope`` は範囲（``competition``・``school``・``history``）。"""
     if scope not in SCOPES:
         raise ValueError("その範囲はまだ出力できません")
     return SCOPES[scope](data, params or {}, parent)
