@@ -2051,13 +2051,15 @@ async function renderSchoolDetail(content, schoolId) {
   content.innerHTML = `<div class="head"><button class="btn small" id="sd-back">← 学校の一覧</button>
       <h2>${esc(d.name)}</h2><span class="muted">${esc(d.prefecture)}・${esc(d.ownership)}　${esc(d.official_name)}</span>
       ${d.reputation_rank ? `<span class="muted">評判</span><span class="rank r-${d.reputation_rank}">${d.reputation_rank}</span>` : ""}
-      <div class="spacer"></div><button class="btn small" id="sd-edit">編集…</button></div>
+      <div class="spacer"></div><button class="btn small" id="sd-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、この学校の全年度の試合・個人成績・戦力・監督などをフォルダに書き出します">AI分析用に出力</button>
+      <button class="btn small" id="sd-edit">編集…</button></div>
     ${d.coach ? `<div class="head"><span class="muted">監督</span><span><button class="link" data-coach="${esc(d.coach.coach_id)}">${esc(d.coach.display_name)}</button>　${d.coach.age}歳（在任${d.coach.tenure_years}年目）</span></div>` : ""}
     <div class="dtabs">${SCHOOL_TABS.filter(([k]) => k !== "coaches" || d.coach).map(([k, l]) => `<button class="dtab ${st.tab === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
     <div class="scroll" id="sd-body"></div>`;
   bindCoachLinks(content);
   $("sd-back").addEventListener("click", () => { st.detail = null; renderPage(); });
   $("sd-edit").addEventListener("click", () => editSchool(d));
+  $("sd-ai").addEventListener("click", () => exportAi("school", { school_id: schoolId }));
   content.querySelectorAll(".dtab").forEach((b) => b.addEventListener("click", () => { st.tab = b.dataset.k; renderPage(); }));
   const body = $("sd-body");
   if (st.tab === "overview") body.innerHTML = schoolOverview(d);

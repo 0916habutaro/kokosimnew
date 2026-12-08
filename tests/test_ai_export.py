@@ -238,6 +238,35 @@ class PlayerStatRowsTests(unittest.TestCase):
         self.assertEqual({"S1"}, {row["school_id"] for row in rows})
 
 
+class TopRecordRowsTests(unittest.TestCase):
+    """大会別上位記録.csv：全国・地区大会はベスト8以上、都道府県の大会はベスト4以上。"""
+
+    def test_rows_by_level(self):
+        def result(cid, finish, day, **extra):
+            return {"competition_id": cid, "finish": finish, "first_date": day, **extra}
+
+        results = {2026: {
+            "S1": [result("PREF", "ベスト4", "2026-04-10"), result("LOCAL", "ベスト8", "2026-07-01"),
+                   result("KOSHIEN", "ベスト8", "2026-08-06"), result("REG", "予選敗退", "2026-10-01")],
+            "S2": [result("REG", "優勝", "2026-10-01", union_lead="S3"), result("LOCAL", "ベスト16", "2026-07-01")],
+        }}
+        data = SimpleNamespace(
+            _results=lambda year: results[year], names=lambda sid: f"架空高{sid}", prefectures={"90": "架空県"},
+            competition_display_name=lambda year, cid: f"架空大会{cid}",
+            service=SimpleNamespace(repo=SimpleNamespace(
+                schools={sid: {"prefecture_code": "90"} for sid in ("S1", "S2", "S3")},
+                competitions={"PREF": {"competition_level": "prefectural"}, "LOCAL": {"competition_level": "local"},
+                              "REG": {"competition_level": "regional"}, "KOSHIEN": {"competition_level": "national"}})))
+        rows = ai_export.top_record_rows(data, [2026])
+        self.assertEqual([("PREF", "都道府県", "ベスト4", "S1", "S1"), ("KOSHIEN", "全国", "ベスト8", "S1", "S1"),
+                          ("REG", "地区", "優勝", "S2", "S3")],
+                         [(r["competition_id"], r["段階"], r["成績"], r["school_id"], r["team_school_id"]) for r in rows])
+        self.assertEqual({name for name, _ in ai_export.top_record_table().columns}, set(rows[0]))
+        # 学校で絞る
+        self.assertEqual({"S2"}, {r["school_id"] for r in ai_export.top_record_rows(
+            data, [2026], school_ok=lambda sid: sid == "S2")})
+
+
 class CoachRowsTests(unittest.TestCase):
     """監督履歴.csv：監督の画面と同じ在任期間・大会の記録から、1監督×1在任期間の行。"""
 
@@ -280,6 +309,9 @@ class CoachRowsTests(unittest.TestCase):
         label = ai_export.COACH_ABILITY_LABELS[0][1]
         self.assertEqual(50, first[label])
         self.assertEqual({name for name, _ in ai_export.coach_table().columns}, set(first))
+        # 学校の範囲：その学校での在任期間だけ
+        self.assertEqual(["S1"], [row["school_id"] for row in ai_export.coach_rows(
+            data, ["C1"], school_ok=lambda school: school == "S1")])
 
 
 class ReadmeTests(unittest.TestCase):
@@ -295,8 +327,9 @@ class ReadmeTests(unittest.TestCase):
         export = SimpleNamespace(
             repo=None, data=data, name="架空大会", year=2027, cid="C1", today=date(2027, 7, 20), teams=["T1", "T2"],
             competition={"level": "local", "status_label": "開催中"}, notes=["古い年度の能力は出していない"],
-            point="大会開始時（2027-07-10）",
+            point="大会開始時（2027-07-10）", title="架空大会（2027年度）",
         )
+        export.scope_lines = lambda: ai_export.CompetitionExport.scope_lines(export)
         tables = [ai_export.school_master_table(), ai_export.match_table()]
         tables[0].rows = [{}]
         # 架空の地区：秋・春に1県だけ
@@ -397,6 +430,57 @@ class CompetitionExportTests(unittest.TestCase):
         coach_id = coaches[0]["coach_id"]
         self.assertEqual(self.data.coach(coach_id)["tournament_record"],
                          self.data.coach_tenures([coach_id])[coach_id]["tournament_record"])
+
+    def test_school_scope(self):
+        """学校の範囲：その学校の行だけ。大会の範囲と同じ列で、試合は学校の画面の試合と同じ数。"""
+        cid, year = self.competition["competition_id"], self.competition["school_year"]
+        sid = next(school for school, results in self.data._results(year).items()
+                   if any(r["competition_id"] == cid and r["finish"] == "優勝" for r in results))
+        with tempfile.TemporaryDirectory() as out:
+            api = ScreenApi(self.data, folder_dialog=lambda directory: (str(out),))
+            result = api.export_ai("school", {"school_id": sid})
+            self.assertNotIn("error", result)
+            folder = Path(result["path"])
+            self.assertEqual([sid], [row["school_id"] for row in read_csv(folder / "学校マスター.csv")])
+            self.assertEqual({sid}, {row["school_id"] for row in read_csv(folder / "大会出場校.csv")})
+            matches = read_csv(folder / "試合結果.csv")
+            self.assertTrue(all(sid in (row["先攻 school_id"], row["後攻 school_id"]) for row in matches))
+            self.assertEqual(sum(len(self.data.school_matches(sid, y)["matches"]) for y in self.data._years()),
+                             len([row for row in matches if row["状態"] == "終了"]))
+            # 個人成績はこの学校の選手だけ（選手成績.csv と同じ範囲。選手なしの進行では個人成績がない）
+            if (folder / "試合の個人成績.csv").exists():
+                self.assertEqual({sid}, {row["school_id"] for row in read_csv(folder / "試合の個人成績.csv")})
+            top = read_csv(folder / "大会別上位記録.csv")
+            self.assertIn((cid, "優勝"), {(row["competition_id"], row["成績"]) for row in top})
+            coaches = read_csv(folder / "監督履歴.csv")
+            self.assertEqual({sid}, {row["school_id"] for row in coaches})
+            self.assertIn("現任", {row["状態"] for row in coaches})
+            readme = (folder / "README.md").read_text(encoding="utf-8-sig")
+            self.assertIn(f"school_id {sid}", readme)
+            self.assertIn("### 大会別上位記録.csv", readme)
+            self.assertIn("この学校の選手だけ", readme)
+            self.assertIn("この学校での在任期間だけ", readme)
+            self.assertIn("error", api.export_ai("school", {"school_id": "NO_SUCH"}))
+
+    def test_school_scope_includes_competition_before_its_first_match(self):
+        """組み合わせが決まってまだ試合をしていない大会も、学校の範囲の出場校・試合に入る。"""
+        year = self.competition["school_year"]
+        season = self.data.state.seasons[year]
+        results = self.data._results(year)
+        found = next(((row.team1_id, cid) for cid, scheduled in season.competitions.items()
+                      for row in scheduled.matches.values()
+                      if row.team1_id and row.team2_id and row.team1_score is None
+                      and not any(r["competition_id"] == cid for r in results.get(row.team1_id, ()))
+                      and self.data.union(row.team1_id, cid, year) is None), None)
+        if found is None:
+            self.skipTest("組み合わせが決まってまだ試合をしていない大会がない")
+        sid, cid = found
+        with tempfile.TemporaryDirectory() as out:
+            api = ScreenApi(self.data, folder_dialog=lambda directory: (str(out),))
+            folder = Path(api.export_ai("school", {"school_id": sid})["path"])
+            self.assertIn(cid, {row["competition_id"] for row in read_csv(folder / "大会出場校.csv")})
+            self.assertIn((cid, "未実施"), {(row["competition_id"], row["状態"])
+                                            for row in read_csv(folder / "試合結果.csv")})
 
     def test_cancel_and_unknown_scope(self):
         api = ScreenApi(self.data, folder_dialog=lambda directory: None)

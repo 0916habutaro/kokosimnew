@@ -153,14 +153,31 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
 
     ``abilities`` は画面と同じ ``SchoolAbilities``（名簿につないだもの。部員が変わらない学校は前の
     結果を使う）。計算するのは出場校だけで、順位は出場校の中の順位。"""
+    provider = member_provider(career.primary)
+    if career.rosters is None or provider is None or not due:
+        return {}
+    out = {}
+    for season_year, cid in due:
+        schools, players = school_values(career, entrant_schools(career.seasons[season_year], cid),
+                                         abilities=abilities, seed=seed, provider=provider)
+        out[snapshot_key(season_year, cid)] = {
+            "year": season_year, "competition_id": cid, "taken_on": career.current_date.isoformat(),
+            "prune": is_prefectural(repo, cid), "schools": pack(schools), "players": pack(players),
+        }
+    return out
+
+
+def school_values(career, school_ids, *, abilities, seed: int, provider=None) -> tuple[dict, list]:
+    """``school_ids`` の学校の今日の値：(学校ID → 学校の値, 選手の行の並び)。順位は ``school_ids`` の中の順位。
+    名簿がなければ ({}, [])。"""
     from .screen.ability_rankings import places, prospect_lookup
     from .screen.school_views import reputation_ranks
     from game_core.roster_book import pack_abilities
 
     rosters = career.rosters
-    provider = member_provider(career.primary)
-    if rosters is None or provider is None or not due:
-        return {}
+    provider = provider or member_provider(career.primary)
+    if rosters is None or provider is None:
+        return {}, []
     day = career.current_date
     year = career.school_year
     reputation = career.reputation
@@ -169,37 +186,30 @@ def take(career, due, *, abilities, seed: int, repo) -> dict[str, dict]:
     prospect = prospect_lookup(rosters)
     pitch_types = rosters.pitch_types()
     ability_day = abilities.today()
-    out = {}
-    for season_year, cid in due:
-        season = career.seasons[season_year]
-        members = {sid: provider.members_on(sid, day) for sid in entrant_schools(season, cid)}
-        values = abilities.compute(members, year, seed)
-        ranks = places({sid: value["overall"] for sid, value in values.items() if value})
-        schools, players = {}, []
-        for sid in members:
-            coach = coaches.for_school(sid, on=day) if coaches is not None else None
-            schools[sid] = {
-                "values": values.get(sid), "rank": ranks.get(sid),
-                "reputation": reputations.get(sid, ""), "members": len(members.get(sid, ())),
-                "coach_id": coach.coach_id if coach is not None else "",
-                "coach_name": coach.display_name if coach is not None else "",
-            }
-            for player in members.get(sid, ()):
-                snapshot = abilities.player(player, year, seed, day=ability_day)
-                injury = rosters.injury(player, day)
-                players.append({
-                    "school_id": sid, "player_id": player.player_id, "name": player.display_name,
-                    "grade": player.academic_year, "hometown": player.hometown_prefecture_code,
-                    "throws": player.throws, "bats": player.bats, "position": player.primary_position,
-                    "abilities": base64.b64encode(pack_abilities(snapshot, pitch_types)).decode("ascii"),
-                    "prospect": prospect(player),
-                    "injury": [injury.start.isoformat(), injury.days, injury.severity] if injury else None,
-                })
-        out[snapshot_key(season_year, cid)] = {
-            "year": season_year, "competition_id": cid, "taken_on": day.isoformat(),
-            "prune": is_prefectural(repo, cid), "schools": pack(schools), "players": pack(players),
+    members = {sid: provider.members_on(sid, day) for sid in school_ids}
+    values = abilities.compute(members, year, seed)
+    ranks = places({sid: value["overall"] for sid, value in values.items() if value})
+    schools, players = {}, []
+    for sid in members:
+        coach = coaches.for_school(sid, on=day) if coaches is not None else None
+        schools[sid] = {
+            "values": values.get(sid), "rank": ranks.get(sid),
+            "reputation": reputations.get(sid, ""), "members": len(members.get(sid, ())),
+            "coach_id": coach.coach_id if coach is not None else "",
+            "coach_name": coach.display_name if coach is not None else "",
         }
-    return out
+        for player in members.get(sid, ()):
+            snapshot = abilities.player(player, year, seed, day=ability_day)
+            injury = rosters.injury(player, day)
+            players.append({
+                "school_id": sid, "player_id": player.player_id, "name": player.display_name,
+                "grade": player.academic_year, "hometown": player.hometown_prefecture_code,
+                "throws": player.throws, "bats": player.bats, "position": player.primary_position,
+                "abilities": base64.b64encode(pack_abilities(snapshot, pitch_types)).decode("ascii"),
+                "prospect": prospect(player),
+                "injury": [injury.start.isoformat(), injury.days, injury.severity] if injury else None,
+            })
+    return schools, players
 
 
 class SnapshotTaker:

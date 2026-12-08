@@ -3704,6 +3704,20 @@ class GameScreenData:
             seed=self.session.plan.rng_seed, repo=self.service.repo)
         return competition_snapshots.decode(rows.get(competition_snapshots.snapshot_key(year, competition_id)))
 
+    def school_now(self, school_id: str) -> dict | None:
+        """学校の今日の値（``snapshot_now`` と同じ形。順位はなし。保存しない）。名簿がなければ None。"""
+        from .. import competition_snapshots
+
+        if not isinstance(self.state, CareerState) or self.state.rosters is None:
+            return None
+        schools, players = competition_snapshots.school_values(
+            self.state, [school_id], abilities=self.abilities, seed=self.session.plan.rng_seed)
+        if not schools:
+            return None
+        schools[school_id]["rank"] = None
+        return {"taken_on": self.state.current_date.isoformat(), "prune": False,
+                "schools": schools, "players": players}
+
     # ---- セーブ ----
 
     def use_session(self, session) -> None:
