@@ -31,6 +31,7 @@ from .screen.ability_rankings import player_summary
 from .screen.coach_views import ABILITY_LABELS as COACH_ABILITY_LABELS
 from .screen.competition_views import POSITION_LABELS, REASON_LABELS, main_runtime, seed_numbers
 from .screen.data import BASIS_LABELS
+from .tournament_runtime import winner_next_matches
 from .screen.koshien_records import actual_history
 from .screen.record_filters import edition as record_edition
 from .screen.player_views import (
@@ -54,6 +55,17 @@ LEVEL_RANK = {"local": 1, "regional": 2, "national": 3}
 LEVEL_NAMES = {"local": "都道府県", "regional": "地区", "national": "全国"}
 # 予選の大会を探すときの季節（選抜は前の秋の成績で選ぶ）
 FEEDER_SEGMENT = {"national_invitational": "autumn"}
+# 全国大会の種類 → 予選の大会か（学校の画面の年度ごとの成績の行で判定。level は大会の competition_level）
+FEEDER_LEVELS = PREFECTURAL_LEVELS | {"regional"}
+FEEDERS = {
+    "national_championship": lambda r: r["segment"] == "summer" and r["level"] in FEEDER_LEVELS,
+    "national_invitational": lambda r: (r["segment"] == "autumn" and r["level"] in FEEDER_LEVELS)
+    or r["type"] == "national_autumn_championship",
+    "national_autumn_championship": lambda r: r["segment"] == "autumn" and r["level"] == "regional",
+}
+KIND_NOTE = ("本大会・予選。全国大会を大会の範囲で書き出したときの、出場校がこの大会に出るまでに戦った予選の大会"
+             "（夏の地方大会、秋季県大会・秋季地区大会・神宮大会）の行は「予選」で、competition_id・大会名はその予選の大会。"
+             "それ以外は「本大会」")
 POINT_COMPETITION_NOTE = (
     "値をとった大会のID。「大会開始時」の行はその大会。「書き出した時点」の行は、大会の範囲では書き出した大会"
     "（大会開始時の値を残していないので、今の部員の値をその大会の行として出す）、学校の範囲では空欄（今の部員の値）")
@@ -180,10 +192,15 @@ def match_table() -> Table:
         ("year", "年度"),
         ("competition_id", "大会のID"),
         ("大会名", "大会の名前"),
+        ("大会の種類", KIND_NOTE),
         ("match_id", "試合のID（大会の中で一意。year・competition_id と合わせて結び付ける）"),
         ("日付", "試合の日"),
         ("回戦", "回戦（予選は段階とブロックの名前）"),
         ("状態", "終了・未実施"),
+        ("勝者の進む試合", "勝った学校が次に出る試合の match_id（同じ大会の中。組み合わせから決まるので、試合の前でも"
+         "入る）。同じ値の試合の勝者どうしが次に対戦する。次の試合は、両校が決まるまで試合結果.csv にまだ行がない。"
+         "決勝・3位決定戦・リーグ戦の試合と、予選のブロックの勝者が本大会のどこに入るかが試合でつながって"
+         "いない試合は空欄"),
         ("先攻 school_id", "先攻の学校のID"),
         ("先攻 学校名", "先攻の校名"),
         ("後攻 school_id", "後攻の学校のID"),
@@ -215,6 +232,7 @@ def player_match_table() -> Table:
     return Table("試合の個人成績", "1行＝1試合×1選手（出場した選手だけ）", [
         ("year", "年度"),
         ("competition_id", "大会のID"),
+        ("大会の種類", KIND_NOTE),
         ("match_id", "試合のID（試合結果.csv と year・competition_id・match_id で結び付く）"),
         ("school_id", "選手の学校のID（連合チームの選手は自分の学校）"),
         ("team_school_id", "試合に出たチームの学校のID（連合チームは代表校、連合でなければ school_id と同じ）。試合結果.csv の先攻・後攻 school_id と結び付く"),
@@ -333,6 +351,7 @@ def player_stat_table() -> Table:
         ("year", "年度"),
         ("competition_id", "大会のID"),
         ("大会名", "大会の名前"),
+        ("大会の種類", KIND_NOTE),
         ("school_id", "選手の学校のID（連合チームの選手は自分の学校）"),
         ("学校名", "選手の学校の名前"),
         ("team_school_id", "試合に出たチームの学校のID（連合チームは代表校、連合でなければ school_id と同じ）。大会出場校.csv の school_id と結び付く"),
@@ -388,9 +407,10 @@ def band_text(bands) -> str:
 class CompetitionExport:
     """1つの大会の出場校・試合・個人成績（と今の年度なら学校戦力・選手能力）。
 
-    ``focus`` に学校IDを渡すと、その学校（連合チームならそのチーム）の行だけにする（学校の範囲）。"""
+    ``focus`` に学校ID（またはその集まり）を渡すと、その学校（連合チームならそのチーム）の行だけにする
+    （学校の範囲、全国大会の出場校の予選）。"""
 
-    def __init__(self, data, school_year, competition_id: str, focus: str = ""):
+    def __init__(self, data, school_year, competition_id: str, focus=()):
         self.data = data
         self.year = int(school_year)
         self.cid = competition_id
@@ -410,12 +430,12 @@ class CompetitionExport:
         self.current = self.live and self.year == data._current_year()
         self.notes: list[str] = []
         self.teams = self._teams()
-        self.focus = focus
-        self.focus_team = next((team for team in self.teams if focus in self.members_of(team)), "") if focus else ""
+        self.focus = frozenset([focus] if isinstance(focus, str) else focus) - {""}
+        self.focus_teams = {team for team in self.teams if self.focus & set(self.members_of(team))}
         # 学校の戦力・選手の能力：大会が始まるときに残した値。なければ今の年度だけ書き出した時点の値
         self.snapshot = data.competition_snapshot(self.year, competition_id)
         self.point = f"大会開始時（{self.snapshot['taken_on']}）" if self.snapshot else ""
-        if self.snapshot is None and self.current and not focus:
+        if self.snapshot is None and self.current and not self.focus:
             self.snapshot = data.snapshot_now(self.year, competition_id)
             self.point = f"書き出した時点（{self.today.isoformat()}）"
 
@@ -439,7 +459,20 @@ class CompetitionExport:
             f"- 書き出した時点（ゲームの中の日付）：{self.today.isoformat()}",
             self.point_line(),
             f"- 出場チーム：{len(self.teams)}",
+            *self.feeder_lines(),
         ]
+
+    def feeder_lines(self) -> list[str]:
+        """README：予選の勝ち上がりの行（全国大会だけ）。"""
+        feeders = self.feeder_competitions()
+        if not feeders:
+            return []
+        names = "、".join(self.data.competition_display_name(self.year, cid) for cid, _ in feeders[:3])
+        more = f"ほか{len(feeders) - 3}大会" if len(feeders) > 3 else ""
+        return [f"- 予選の勝ち上がり：出場校がこの大会に出るまでに戦った予選の大会（{len(feeders)}大会：{names}{more}）の、"
+                "出場校の試合と選手の成績も入れる（試合結果.csv・試合の個人成績.csv・選手成績.csv の「大会の種類」が"
+                "「予選」の行）。相手の学校は試合結果.csv の行の中だけで、相手の選手の成績・予選の大会開始時の"
+                "学校戦力・選手能力・強さの順位は出さない"]
 
     def point_line(self) -> str:
         """README の学校の戦力・選手の能力の時点（大会開始時の値があるか、書き出した時点の値か、なしか）。"""
@@ -495,7 +528,7 @@ class CompetitionExport:
     def _matches(self) -> list:
         return sorted(
             (row for row in self.scheduled.matches.values() if row.team1_id and row.team2_id
-             and (not self.focus or self.focus_team in (row.team1_id, row.team2_id))),
+             and (not self.focus or bool(self.focus_teams & {row.team1_id, row.team2_id}))),
             key=lambda row: (row.match_date or "9", row.match_id),
         )
 
@@ -506,7 +539,7 @@ class CompetitionExport:
 
     def entrant_rows(self) -> list[dict]:
         data = self.data
-        teams = ([self.focus_team] if self.focus_team else []) if self.focus else self.teams
+        teams = [team for team in self.teams if team in self.focus_teams] if self.focus else self.teams
         results = data._results(self.year)
         history = data._appearance_history(self.cid, teams, self.year)
         kind = data._kind(self.cid)
@@ -589,6 +622,7 @@ class CompetitionExport:
     def match_rows(self, details: dict) -> list[dict]:
         tiebreak = _tiebreak_inning(self.data)
         ranks = self.entrant_ranks()
+        following = winner_next_matches(self.scheduled.runtime)
         rows = []
         for row in self._matches():
             view = details.get(row.match_id)
@@ -597,9 +631,9 @@ class CompetitionExport:
             innings = max((len(line["cells"]) for line in board.values()), default=0)
             done = row.status == "completed"
             out = {
-                "year": self.year, "competition_id": self.cid, "大会名": self.name,
+                "year": self.year, "competition_id": self.cid, "大会名": self.name, "大会の種類": "本大会",
                 "match_id": row.match_id, "日付": row.match_date, "回戦": self.round_name(row),
-                "状態": "終了" if done else "未実施",
+                "状態": "終了" if done else "未実施", "勝者の進む試合": following.get(row.match_id, ""),
                 "先攻 school_id": row.team1_id, "先攻 学校名": self.team_name(row.team1_id),
                 "後攻 school_id": row.team2_id, "後攻 学校名": self.team_name(row.team2_id),
                 "先攻 得点": row.team1_score if done else None,
@@ -648,6 +682,8 @@ class CompetitionExport:
                 players = self._match_players(team)
                 rows.extend(player_match_rows(view, team, players, decided,
                                               year=self.year, competition_id=self.cid))
+        for row in rows:
+            row["大会の種類"] = "本大会"
         return rows
 
     def _match_players(self, team: str) -> dict:
@@ -688,7 +724,7 @@ class CompetitionExport:
         """値を残した学校（出場校の並び）。"""
         schools = self.snapshot["schools"] if self.snapshot else {}
         if self.focus:
-            return [self.focus] if self.focus in schools else []
+            return [sid for sid in schools if sid in self.focus]
         listed = [sid for sid in self.schools() if sid in schools]
         return listed + [sid for sid in schools if sid not in listed]
 
@@ -724,13 +760,55 @@ class CompetitionExport:
         build = AbilityRows(self.data, bands, self.repo)
         rows = []
         for player in sorted(self.snapshot["players"], key=lambda p: order.get(p["school_id"], len(order))):
-            if self.focus and player["school_id"] != self.focus:
+            if self.focus and player["school_id"] not in self.focus:
                 continue
             ids = bench.get(player["school_id"])
             row = build(self.year, self.point, player, competition=(self.cid, self.name))
             row["この大会のベンチ入り"] = "" if ids is None else ("有" if not ids or player["player_id"] in ids else "無")
             rows.append(row)
         return rows
+
+    # -- 予選の勝ち上がり（全国大会） --
+
+    def feeder_competitions(self) -> list[tuple[str, set[str]]]:
+        """(予選の大会ID, その大会に出たこの大会の出場校)。全国大会だけ。出場校が出た順の大会の並び。
+
+        夏の甲子園は夏の地方大会、選抜は同じ年度の秋季県大会・秋季地区大会（神宮大会に出ていれば神宮大会も）、
+        神宮大会は秋季地区大会（学校の画面と同じ年度ごとの成績から）。"""
+        rule = FEEDERS.get(self.row.get("competition_type", ""))
+        if rule is None:
+            return []
+        results = self.data._results(self.year)
+        found: dict[str, set[str]] = {}
+        first: dict[str, str] = {}
+        for sid in self.schools():
+            for result in results.get(sid, ()):
+                if rule(result) and result["competition_id"] != self.cid:
+                    found.setdefault(result["competition_id"], set()).add(sid)
+                    first[result["competition_id"]] = min(first.get(result["competition_id"], "9"),
+                                                          result["first_date"])
+        return [(cid, found[cid]) for cid in sorted(found, key=lambda cid: (first[cid], cid))]
+
+    def feeder_rows(self):
+        """予選の大会ごとの (試合結果, 試合の個人成績, 選手成績) の行。出場校の試合と選手だけで、
+        強さの順位（予選の大会開始時の値）は出さない。"""
+        for cid, schools in self.feeder_competitions():
+            try:
+                part = CompetitionExport(self.data, self.year, cid, focus=schools)
+            except ValueError:
+                continue
+            details = part.details()
+            matches = part.match_rows(details)
+            for row in matches:
+                row.update({"大会の種類": "予選", "先攻 強さの順位（出場校の中）": None,
+                            "後攻 強さの順位（出場校の中）": None})
+            players = [row for row in part.player_match_rows(details) if row["school_id"] in schools]
+            stats = sorted(player_stat_rows(self.data, years={self.year}, competition_id=cid,
+                                            school_ok=lambda sid, schools=schools: sid in schools),
+                           key=lambda row: (row["school_id"], -row["試合数"], row["player_id"]))
+            for row in players + stats:
+                row["大会の種類"] = "予選"
+            yield matches, players, stats
 
     # -- 監督 --
 
@@ -788,6 +866,9 @@ class CompetitionExport:
         stats.rows = sorted(
             player_stat_rows(self.data, years={self.year}, competition_id=self.cid),
             key=lambda row: (order.get(row["school_id"], len(order)), -row["試合数"], row["player_id"]))
+        for kind_rows in self.feeder_rows():
+            for table, rows in zip((matches, players, stats), kind_rows):
+                table.rows += rows
         coaches.rows = self.coach_rows()
         if not self.snapshot:
             self.notes.append(f"学校戦力.csv・選手能力.csv：{self.no_values_reason()}")
@@ -1263,6 +1344,7 @@ def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=No
         name = lookup.name(year, school, player) or lookup.name(year - 1, school, player)
         row = {
             "year": year, "competition_id": cid, "大会名": data.competition_display_name(year, cid),
+            "大会の種類": "本大会",
             "school_id": school, "学校名": data.names(school),
             "team_school_id": lead_of(year, cid).get(school, school), "player_id": player, "選手名": name,
             "学年": entry["grade"],

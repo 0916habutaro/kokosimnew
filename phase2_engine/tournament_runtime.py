@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import dataclasses
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from math import log2
@@ -1290,3 +1291,38 @@ def _project_date_indices(
         )
         for index in range(match_count)
     ]
+
+
+def winner_next_matches(runtime) -> dict[str, str]:
+    """試合ID → 勝った学校が次に出る試合ID（組み合わせから。まだ試合をしていなくても分かる）。
+
+    本大会の試合は ``next_match_id``、予選のトーナメントの試合は、後の試合の出場元（``match:試合ID``）から
+    引く。大会の方式ごとに試合の置き場所が違うので、実行状態の中の試合をたどって集める。リーグ戦の試合と、
+    予選のブロックの勝者が本大会に入る先（試合でつながっていない）は入らない。"""
+    out: dict[str, str] = {}
+    seen: set[int] = set()
+
+    def walk(obj) -> None:
+        if id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, dict):
+            items = obj.values()
+        elif isinstance(obj, (list, tuple)):
+            items = obj
+        elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            if isinstance(getattr(obj, "match_id", None), str):
+                if getattr(obj, "next_match_id", ""):
+                    out[obj.match_id] = obj.next_match_id
+                for source in (getattr(obj, "source1", ""), getattr(obj, "source2", "")):
+                    if isinstance(source, str) and source.startswith("match:"):
+                        out[source[len("match:"):]] = obj.match_id
+                return
+            items = [getattr(obj, item.name) for item in dataclasses.fields(obj)]
+        else:
+            return
+        for item in items:
+            walk(item)
+
+    walk(runtime)
+    return out

@@ -238,6 +238,85 @@ class PlayerStatRowsTests(unittest.TestCase):
         self.assertEqual({"S1"}, {row["school_id"] for row in rows})
 
 
+class FeederTests(unittest.TestCase):
+    """全国大会の範囲に、出場校がこの大会に出るまでに戦った予選の大会の試合を足す。"""
+
+    @staticmethod
+    def result(cid, segment, level, kind="", day="2026-07-01"):
+        return {"competition_id": cid, "segment": segment, "level": level, "type": kind, "first_date": day}
+
+    def export(self, competition_type, results):
+        return SimpleNamespace(
+            row={"competition_type": competition_type}, cid="NAT", year=2026,
+            schools=lambda: list(results), data=SimpleNamespace(_results=lambda year: results))
+
+    def test_feeder_competitions_by_kind(self):
+        results = {
+            "S1": [self.result("SPRING_PREF", "spring", "local", day="2026-04-10"),
+                   self.result("SUMMER_LOCAL", "summer", "local"), self.result("NAT", "summer", "national"),
+                   self.result("AUTUMN_PREF", "autumn", "prefectural", day="2026-09-10"),
+                   self.result("AUTUMN_REG", "autumn", "regional", day="2026-10-20"),
+                   self.result("JINGU", "autumn", "national", "national_autumn_championship", day="2026-11-14")],
+            "S2": [self.result("SUMMER_LOCAL2", "summer", "local", day="2026-07-05"),
+                   self.result("AUTUMN_PREF2", "autumn", "prefectural", day="2026-09-12")],
+        }
+        feeders = ai_export.CompetitionExport.feeder_competitions
+        self.assertEqual([("SUMMER_LOCAL", {"S1"}), ("SUMMER_LOCAL2", {"S2"})],
+                         feeders(self.export("national_championship", results)))
+        self.assertEqual(["AUTUMN_PREF", "AUTUMN_PREF2", "AUTUMN_REG", "JINGU"],
+                         [cid for cid, _ in feeders(self.export("national_invitational", results))])
+        self.assertEqual([("AUTUMN_REG", {"S1"})], feeders(self.export("national_autumn_championship", results)))
+        self.assertEqual([], feeders(self.export("prefectural_tournament", results)))
+
+    def test_feeder_rows_only_entrants(self):
+        """予選の行は出場校の試合と選手だけで、大会の種類は「予選」、強さの順位は空欄。"""
+        made = []
+
+        class Part:
+            def __init__(self, data, year, cid, focus=()):
+                made.append((cid, set(focus)))
+
+            def details(self):
+                return {}
+
+            def match_rows(self, details):
+                return [{"match_id": "M1", "大会の種類": "本大会", "先攻 強さの順位（出場校の中）": 3}]
+
+            def player_match_rows(self, details):
+                return [{"school_id": "S1", "player_id": "P1"}, {"school_id": "OTHER", "player_id": "P9"}]
+
+        stats = [{"school_id": "S1", "player_id": "P1", "試合数": 2}]
+        export = SimpleNamespace(year=2026, data=SimpleNamespace(),
+                                 feeder_competitions=lambda: [("LOCAL", {"S1"})])
+        feeder_rows = ai_export.CompetitionExport.feeder_rows
+        with mock.patch.object(ai_export, "CompetitionExport", Part), \
+                mock.patch.object(ai_export, "player_stat_rows",
+                                  lambda data, **kw: [row for row in stats if kw["school_ok"](row["school_id"])]):
+            (matches, players, rows), = list(feeder_rows(export))
+        self.assertEqual([("LOCAL", {"S1"})], made)
+        self.assertEqual(("予選", None), (matches[0]["大会の種類"], matches[0]["先攻 強さの順位（出場校の中）"]))
+        self.assertEqual(["P1"], [row["player_id"] for row in players])
+        self.assertEqual({"予選"}, {row["大会の種類"] for row in players + rows})
+
+    def test_winner_next_matches_from_runtime(self):
+        """勝者の進む試合：本大会は next_match_id、予選のトーナメントは後の試合の出場元から。"""
+        from phase2_engine.premain_runtime_common import RuntimePreMainMatch, winner_source
+        from phase2_engine.tournament_runtime import RuntimeBracketMatch, winner_next_matches
+
+        def bracket(match_id, following=""):
+            return RuntimeBracketMatch(match_id=match_id, competition_id="C", stage_id="S", round_no=1,
+                                       round_name="", match_no_in_round=1, next_match_id=following)
+
+        def block(match_id, source1="", source2=""):
+            return RuntimePreMainMatch(match_id=match_id, competition_id="C", stage_id="S", stage_code="Q",
+                                       phase_code="KO", round_no=1, source1=source1, source2=source2)
+
+        runtime = {"main": {"F": bracket("F"), "SF1": bracket("SF1", "F"), "SF2": bracket("SF2", "F")},
+                   "blocks": [{"B1": block("B1", "team:S1", "team:S2"), "B2": block("B2", "team:S3", "team:S4"),
+                               "B3": block("B3", winner_source("B1"), winner_source("B2"))}]}
+        self.assertEqual({"SF1": "F", "SF2": "F", "B1": "B3", "B2": "B3"}, winner_next_matches(runtime))
+
+
 class TopRecordRowsTests(unittest.TestCase):
     """大会別上位記録.csv：全国・地区大会はベスト8以上、都道府県の大会はベスト4以上。確定した大会だけ。"""
 
@@ -412,6 +491,9 @@ class ReadmeTests(unittest.TestCase):
         )
         export.snapshot = {"taken_on": "2027-07-10"}
         export.point_line = lambda: ai_export.CompetitionExport.point_line(export)
+        data.competition_display_name = lambda year, cid: f"架空予選{cid}"
+        export.feeder_competitions = lambda: [("F1", {"T1"}), ("F2", {"T2"})]
+        export.feeder_lines = lambda: ai_export.CompetitionExport.feeder_lines(export)
         export.scope_lines = lambda: ai_export.CompetitionExport.scope_lines(export)
         tables = [ai_export.school_master_table(), ai_export.match_table(), ai_export.school_strength_table()]
         tables[0].rows = [{}]
@@ -431,6 +513,7 @@ class ReadmeTests(unittest.TestCase):
             "連合チームは team_school_id",                                            # 連合チームの結び付け
             "まだ決まっていない", "保存していない", "当てはまらない",                    # 空欄の3つの意味
             "大会が始まる日の、その日の試合の前の値です",                               # 大会開始時の値の説明
+            "予選の勝ち上がり：出場校がこの大会に出るまでに戦った予選の大会（2大会：架空予選F1、架空予選F2）",
         ):
             self.assertIn(item, text)
         # 書き出した時点の値（大会開始時の値がない今の年度の大会）・値なしは、時点の説明を分ける
@@ -509,6 +592,13 @@ class CompetitionExportTests(unittest.TestCase):
                 self.assertIn(row["勝者 school_id"], (row["先攻 school_id"], row["後攻 school_id"]))
                 # 得点の記録のない試合（ゲーム開始前に処理した試合など）は印を付ける
                 self.assertTrue(row["先攻 得点"].isdigit() or row["詳細"] == "勝敗のみ")
+                # 都道府県の大会には予選の大会の行はない
+                self.assertEqual("本大会", row["大会の種類"])
+            # 勝者の進む試合は同じ大会の試合。決勝は空欄
+            following = [row["勝者の進む試合"] for row in matches if row["勝者の進む試合"]]
+            self.assertTrue(following)
+            self.assertLessEqual(set(following), {match_id for _, _, match_id in keys})
+            self.assertEqual({""}, {row["勝者の進む試合"] for row in matches if row["回戦"] == "決勝"})
             if "試合の個人成績.csv" in result["files"]:
                 for row in read_csv(folder / "試合の個人成績.csv"):
                     self.assertIn((row["year"], row["competition_id"], row["match_id"]), keys)
