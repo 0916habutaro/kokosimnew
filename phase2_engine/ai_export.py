@@ -54,10 +54,18 @@ LEVEL_RANK = {"local": 1, "regional": 2, "national": 3}
 LEVEL_NAMES = {"local": "都道府県", "regional": "地区", "national": "全国"}
 # 予選の大会を探すときの季節（選抜は前の秋の成績で選ぶ）
 FEEDER_SEGMENT = {"national_invitational": "autumn"}
+POINT_COMPETITION_NOTE = (
+    "値をとった大会のID。「大会開始時」の行はその大会。「書き出した時点」の行は、大会の範囲では書き出した大会"
+    "（大会開始時の値を残していないので、今の部員の値をその大会の行として出す）、学校の範囲では空欄（今の部員の値）")
 # 学校の能力（画面の学校一覧の列と同じ並び・名前）
 SCHOOL_ABILITIES = (("batting", "打撃"), ("pitching", "投手"), ("defense", "守備"), ("running", "走力"))
 # 選手の能力の列の並び（画面の選手の画面と同じ名前。投手の能力 → 野手 → 捕手）
 ABILITY_ORDER = tuple(key for key, _ in PITCHER_LABELS + BATTER_LABELS + CATCHER_LABELS)
+# 一部の選手だけの能力（画面の選手の詳細と同じ：投手の能力は投手、捕手の能力は捕手だけに出る。ほかは全員）
+ABILITY_HOLDERS = {
+    **{key: "主な守備位置が投手の選手だけ（ほかの選手は空欄）" for key, _ in PITCHER_LABELS},
+    **{key: "主な守備位置が捕手の選手だけ（ほかの選手は空欄）" for key, _ in CATCHER_LABELS},
+}
 
 
 # ---- 表とフォルダ ----
@@ -231,7 +239,7 @@ def school_strength_table() -> Table:
     return Table("学校戦力", "1行＝1校×1時点", [
         ("year", "年度"),
         ("時点", "値をとった時点"),
-        ("competition_id", "値をとった大会のID（大会開始時の値。書き出した時点の値は空欄）"),
+        ("competition_id", POINT_COMPETITION_NOTE),
         ("大会名", "値をとった大会の名前"),
         ("school_id", "学校のID"),
         ("学校名", "校名"),
@@ -257,15 +265,16 @@ def player_ability_table(bands) -> Table:
     ability_columns = []
     for key in ABILITY_ORDER:
         label = ABILITY_NAMES[key]
+        who = ABILITY_HOLDERS.get(key, "")
         if key == "velocity_kmh":
-            ability_columns.append((label, "最速（km/h）。投手だけ"))
+            ability_columns.append((label, f"最速（km/h）。{who}"))
             continue
-        ability_columns.append((label, "能力の値（1〜100）。投手だけ・捕手だけの能力はほかの選手は空欄"))
-        ability_columns.append((f"{label}_段階", f"{label}の段階（{band_text(bands)}）"))
+        ability_columns.append((label, f"{label}の値（1〜100）。{who}" if who else f"{label}の値（1〜100）。全員"))
+        ability_columns.append((f"{label}_段階", f"{label}の段階（{band_text(bands)}）" + (f"。{who}" if who else "")))
     return Table("選手能力", "1行＝1選手×1時点", [
         ("year", "年度"),
         ("時点", "値をとった時点"),
-        ("competition_id", "値をとった大会のID（大会開始時の値。書き出した時点の値は空欄）"),
+        ("competition_id", POINT_COMPETITION_NOTE),
         ("大会名", "値をとった大会の名前"),
         ("school_id", "学校のID"),
         ("player_id", "選手のID"),
@@ -359,7 +368,9 @@ def coach_table() -> Table:
         ("退任年度", "最後に在任した日の年度（在任中は空欄）"),
         ("在任年数", "在任の年数"),
         ("状態", "現任・異動・退任"),
-        ("在任中の甲子園出場回数", "この在任期間に指揮した甲子園（春・夏）の出場回数。ゲーム開始後だけ数える"),
+        ("在任中の甲子園出場回数", "この在任期間に指揮した甲子園（春・夏）の出場回数。ゲーム開始後だけ数える。"
+         "監督の画面と同じく初戦の日に数えるが、書き出した大会が甲子園で、出場が決まってまだ終わっていなければ、"
+         "その大会も（初戦の前でも）数える"),
         ("在任中の甲子園の最高成績", "この在任期間に指揮した甲子園のいちばん良い成績（「夏の甲子園 ベスト4」など）"),
         ("在任中の優勝", "この在任期間に指揮して優勝した大会（「・」区切り。大会名と年度）"),
         *((label, f"監督の能力（今の値。1〜100）。{description}") for _, label, description in COACH_ABILITY_LABELS),
@@ -426,10 +437,28 @@ class CompetitionExport:
             f"- 範囲：大会「{self.name}」（{self.year}年度、competition_id {self.cid}、"
             f"{LEVEL_NAMES.get(self.competition.get('level', ''), '')}の大会、{self.competition.get('status_label', '')}）",
             f"- 書き出した時点（ゲームの中の日付）：{self.today.isoformat()}",
-            f"- 学校の戦力・選手の能力の時点：{self.point or 'なし'}"
-            "（大会が始まる日の、その日の試合の前の値。都道府県の大会の選手は、大会が終わったらベスト8以上の学校だけ）",
+            self.point_line(),
             f"- 出場チーム：{len(self.teams)}",
         ]
+
+    def point_line(self) -> str:
+        """README の学校の戦力・選手の能力の時点（大会開始時の値があるか、書き出した時点の値か、なしか）。"""
+        if not self.snapshot:
+            return f"- 学校の戦力・選手の能力の時点：なし（{self.no_values_reason()}）"
+        if self.point.startswith("書き出した時点"):
+            return (f"- 学校の戦力・選手の能力の時点：{self.point}。この大会が始まるときの値をまだ残していない"
+                    "（大会が始まる前、またはゲーム開始前に始まった大会）ので、今の部員から計算した値です。"
+                    f"学校戦力.csv・選手能力.csv の competition_id はこの大会（{self.cid}）")
+        return (f"- 学校の戦力・選手の能力の時点：{self.point}。大会が始まる日の、その日の試合の前の値です"
+                "（都道府県の大会の選手は、大会が終わったらベスト8以上の学校だけ残す）")
+
+    def no_values_reason(self) -> str:
+        """学校戦力・選手能力を出せない理由（README）。"""
+        if self.current and getattr(self.data.state, "rosters", None) is None:
+            return "このセーブには選手の名簿がない（選手なしの進行）ので、能力の値を出していない"
+        if not self.current:
+            return "この大会が始まるときの値を残しておらず、今の年度の大会でもないので出していない"
+        return "この大会が始まるときの値を残しておらず、今の部員の値も取得できなかったので出していない"
 
     # -- 出場校 --
 
@@ -723,7 +752,22 @@ class CompetitionExport:
         if getattr(self.data.state, "coaches", None) is None:
             self.notes.append("監督履歴.csv：このセーブには監督の記録がないので出していない")
             return []
-        return coach_rows(self.data, self.coach_ids())
+        return coach_rows(self.data, self.coach_ids(), upcoming=self.upcoming_koshien())
+
+    def upcoming_koshien(self) -> dict[tuple[str, str], tuple[int, str]]:
+        """(監督ID, 学校ID) → (年度, 大会ID)：この大会が甲子園で、出場が決まってまだ終わっていないときの、
+        出場チームの今の監督（監督の画面は初戦の日に出場を数えるので、その前の分を足す）。"""
+        season = (getattr(self.data.state, "seasons", None) or {}).get(self.year)
+        book = getattr(self.data.state, "coaches", None)
+        if not self.data._kind(self.cid) or season is None or book is None \
+                or competition_status(season, self.cid) == "完了":
+            return {}
+        out = {}
+        for team in self.teams:
+            coach = book.for_school(team, on=self.today)
+            if coach is not None:
+                out[coach.coach_id, team] = (self.year, self.cid)
+        return out
 
     # -- まとめ --
 
@@ -746,9 +790,7 @@ class CompetitionExport:
             key=lambda row: (order.get(row["school_id"], len(order)), -row["試合数"], row["player_id"]))
         coaches.rows = self.coach_rows()
         if not self.snapshot:
-            self.notes.append(
-                "学校戦力.csv・選手能力.csv：この大会が始まるときの値を残していないので出していない"
-                "（ゲーム開始前に始まった大会など）")
+            self.notes.append(f"学校戦力.csv・選手能力.csv：{self.no_values_reason()}")
         elif self.point.startswith("書き出した時点"):
             self.notes.append(
                 "学校戦力.csv・選手能力.csv・試合結果.csv の強さの順位は、大会が始まるときの値を残していない"
@@ -1244,9 +1286,10 @@ def player_stat_rows(data, *, years=None, competition_id: str = "", school_ok=No
     return rows
 
 
-def coach_rows(data, coach_ids, *, school_ok=None) -> list[dict]:
+def coach_rows(data, coach_ids, *, school_ok=None, upcoming=None) -> list[dict]:
     """監督履歴.csv の行（監督の画面と同じ在任期間・大会の記録。``GameScreenData.coach_tenures``）。
-    ``school_ok`` を渡すと、その学校での在任期間だけ。"""
+    ``school_ok`` を渡すと、その学校での在任期間だけ。``upcoming``（(監督ID, 学校ID) → (年度, 大会ID)）は、
+    出場が決まってまだ初戦の前の甲子園で、今の在任期間の出場回数に足す。"""
     labels = dict(COACH_RECORD_LABELS)
     rows = []
     for coach_id, person in data.coach_tenures(coach_ids).items():
@@ -1264,6 +1307,8 @@ def coach_rows(data, coach_ids, *, school_ok=None) -> list[dict]:
             koshien = [r for r in mine if r["category"] in NATIONAL_CATEGORIES]
             appeared = {(r["year"], r["competition_id"]) for r in koshien
                         if r["appearance"] and within(r["first_game_date"])}
+            if period["end_date"] is None and (coach_id, period["school_id"]) in (upcoming or {}):
+                appeared.add(upcoming[coach_id, period["school_id"]])
             finished = [r for r in mine if r["personal_finish"] and within(r["decision_date"])]
             best = max((r for r in finished if r["category"] in NATIONAL_CATEGORIES),
                        key=lambda r: r["depth"], default=None)
@@ -1466,7 +1511,12 @@ def readme_text(export, tables: list[Table]) -> str:
         "- 試合は year・competition_id・match_id の3つで1試合です（試合結果.csv と 試合の個人成績.csv）。",
         "- 選手の school_id は選手自身の学校です。連合チームは team_school_id（試合に出たチームの代表校。"
         "連合でなければ school_id と同じ）で試合結果.csv・大会出場校.csv と結び付きます。",
-        "- 空欄は「値がない・当てはまらない」です。",
+        "- 空欄は次のどれかです。",
+        "  - まだ決まっていない：開幕前・試合前の成績や得点、ベンチ入り、勝ち残っている学校の最終成績など。"
+        "大会が進むと埋まります",
+        "  - 保存していない：ゲーム開始前に始まった大会の能力、記録の少ない試合の個人成績など（下の「出せなかったもの」）",
+        "  - 当てはまらない：投手でない選手の投手の能力、投げていない選手の投手成績、連合でない学校の構成校、"
+        "延長でない試合の延長回数など",
         "",
         "## 出せなかったもの",
         "",
