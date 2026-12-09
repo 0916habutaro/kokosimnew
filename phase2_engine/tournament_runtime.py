@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import dataclasses
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from math import log2
@@ -469,6 +470,26 @@ class MainTournamentRuntimeState:
         for index, match_id in enumerate(self.match_ids_by_round[round_no]):
             match = self.matches[match_id]
             match.team1, match.team2 = order[index * 2], order[index * 2 + 1]
+
+    def winner_next_matches(self) -> dict[str, str]:
+        """試合ID → 勝った学校が次に出る試合ID。抽選で組む回戦（``redraw_rounds``）へ進む試合は、
+        ``next_match_id`` が最初の組み合わせのままなので使わず、抽選の後に勝者が入った試合を引く
+        （抽選の前は入れない）。"""
+        out = {}
+        for match in self.matches.values():
+            if not match.next_match_id:
+                continue
+            following = match.round_no + 1
+            if following not in self.redraw_rounds:
+                out[match.match_id] = match.next_match_id
+                continue
+            found = next((
+                match_id for match_id in self.match_ids_by_round.get(following, [])
+                if match.winner and match.winner in (self.matches[match_id].team1, self.matches[match_id].team2)
+            ), "")
+            if found:
+                out[match.match_id] = found
+        return out
 
     def is_drawn(self, round_no: int) -> bool:
         """その回戦の対戦が決まっているか（抽選する回戦は、抽選が済んでいるか）。"""
@@ -1290,3 +1311,41 @@ def _project_date_indices(
         )
         for index in range(match_count)
     ]
+
+
+def winner_next_matches(runtime) -> dict[str, str]:
+    """試合ID → 勝った学校が次に出る試合ID（組み合わせから。まだ試合をしていなくても分かる）。
+
+    本大会の試合は ``MainTournamentRuntimeState.winner_next_matches``（抽選で組む回戦は抽選の後だけ）、
+    予選のトーナメントの試合は、後の試合の出場元（``match:試合ID``）から引く。大会の方式ごとに試合の置き場所が違うので、実行状態の中の試合をたどって集める。リーグ戦の試合と、
+    予選のブロックの勝者が本大会に入る先（試合でつながっていない）は入らない。"""
+    out: dict[str, str] = {}
+    seen: set[int] = set()
+
+    def walk(obj) -> None:
+        if id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, MainTournamentRuntimeState):
+            out.update(obj.winner_next_matches())
+            return
+        if isinstance(obj, dict):
+            items = obj.values()
+        elif isinstance(obj, (list, tuple)):
+            items = obj
+        elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            if isinstance(getattr(obj, "match_id", None), str):
+                if getattr(obj, "next_match_id", ""):
+                    out[obj.match_id] = obj.next_match_id
+                for source in (getattr(obj, "source1", ""), getattr(obj, "source2", "")):
+                    if isinstance(source, str) and source.startswith("match:"):
+                        out[source[len("match:"):]] = obj.match_id
+                return
+            items = [getattr(obj, item.name) for item in dataclasses.fields(obj)]
+        else:
+            return
+        for item in items:
+            walk(item)
+
+    walk(runtime)
+    return out
