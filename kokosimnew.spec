@@ -24,6 +24,8 @@ a = Analysis(
         (str(ROOT / "historical_data" / "summer_local_games.csv"), "historical_data"),
         (str(ROOT / "historical_data" / "summer_local_union_members.csv"), "historical_data"),
         (str(ROOT / "historical_data" / "summer_local_new_schools.csv"), "historical_data"),
+        # 画面の校名（日刊スポーツの表記。改称前・統合前の表記を除くため）
+        (str(ROOT / "historical_data" / "summer_local_team_aliases.csv"), "historical_data"),
         (str(ROOT / "phase2_engine" / "screen" / "web"), "phase2_engine/screen/web"),
     ],
     excludes=["tkinter"],

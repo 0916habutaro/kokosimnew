@@ -17,6 +17,7 @@ from phase2_engine.screen.competition_views import match_detail
 from phase2_engine.screen.data import GameScreenData
 from phase2_engine.screen.school_names import (
     SchoolNames,
+    nikkan_names,
     prefecture_names,
     short_name,
 )
@@ -267,6 +268,35 @@ class SchoolNameTests(unittest.TestCase):
         ]
         for school, prefecture, expected in cases:
             self.assertEqual(expected, short_name(school, prefecture))
+
+    def test_nikkan_names_use_latest_current_name(self):
+        """日刊スポーツの表記：最も新しい年、改称前の表記は使わず、連合の構成校で補う。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp)
+            (history / "summer_local_games.csv").write_text(
+                "year,prefecture_code,top_team,top_school_id,bottom_team,bottom_school_id\n"
+                "2021,22,丙丁第一,FAKE-A,戊己,FAKE-B\n"
+                "2024,22,丙丁一,FAKE-A,戊己,FAKE-B\n"
+                "2025,22,庚辛,FAKE-C,旧戊己,FAKE-B\n"
+                "2025,22,庚辛,FAKE-C,壬癸・子丑,\n",
+                encoding="utf-8",
+            )
+            (history / "summer_local_team_aliases.csv").write_text(
+                "prefecture_code,team_name,school_id,notes\n"
+                "22,旧戊己,FAKE-B,改称前の校名（戊己）\n",
+                encoding="utf-8",
+            )
+            (history / "summer_local_union_members.csv").write_text(
+                "prefecture_code,team_name,member_name,school_id\n"
+                "22,壬癸・子丑,壬癸,FAKE-D\n"
+                "22,壬癸・子丑,子丑,\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                {"FAKE-A": "丙丁一", "FAKE-B": "戊己", "FAKE-C": "庚辛", "FAKE-D": "壬癸"},
+                nikkan_names(history),
+            )
+            self.assertEqual({}, nikkan_names(history / "none"))
 
     def test_names_are_unique_in_each_prefecture(self):
         repo = DataRepository(DATA_ROOT)
