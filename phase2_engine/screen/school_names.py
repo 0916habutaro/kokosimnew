@@ -1,5 +1,13 @@
 """学校の短い表示名（game_definition.md §9「校名の表示」）。
 
+画面の校名は、日刊スポーツの夏の地方大会の試合結果（``historical_data/summer_local_games.csv``、
+2021〜2025年）の表記にそろえる（2026-12-09）。学校ごとに最も新しい年の表記を使う。
+単独で出ていない学校は連合チームの構成校の表記（``summer_local_union_members.csv``。
+その連合チームが試合結果に出た最も新しい年のもの）を使う。
+その表記が改称前の校名・統合前の学校（``summer_local_team_aliases.csv``）なら使わない。
+日刊スポーツの表記がない学校は、``school_short_names_v1.json`` で個別に直した名前、
+それもなければ下の規則で短くした名前にする。
+
 学校マスターの表示名は書き方がばらばら（「滋賀県立大津高等学校」「沼南」
 「横須賀高校」など）なので、画面では次の規則で短くした名前を使う。
 
@@ -32,6 +40,8 @@ from ..paths import resolve_data_file
 
 
 OVERRIDES_PATH = Path("screen") / "school_short_names_v1.json"
+HISTORY_DIR = "historical_data"
+_OLD_NAME_NOTES = ("改称前", "統合前")
 _PUBLIC_PREFIXES = ("都立", "道立", "府立", "県立")
 
 
@@ -85,6 +95,51 @@ def _newspaper_style(name: str) -> str:
     return name
 
 
+def _read_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def nikkan_names(history_dir: str | Path) -> dict[str, str]:
+    """学校ID → 日刊スポーツの夏の地方大会の表記（最も新しい年のもの）。"""
+    history = Path(history_dir)
+    old_names = {
+        (row["prefecture_code"], row["team_name"])
+        for row in _read_rows(history / "summer_local_team_aliases.csv")
+        if row.get("notes", "").startswith(_OLD_NAME_NOTES)
+    }
+    latest: dict[str, tuple[int, str]] = {}
+    union_years: dict[tuple[str, str], int] = {}
+    for row in _read_rows(history / "summer_local_games.csv"):
+        year = int(row["year"])
+        for side in ("top", "bottom"):
+            school_id = row[f"{side}_school_id"]
+            name = row[f"{side}_team"]
+            key = (row["prefecture_code"], name)
+            if not school_id:
+                union_years[key] = max(year, union_years.get(key, 0))
+                continue
+            if key in old_names:
+                continue
+            if school_id not in latest or year >= latest[school_id][0]:
+                latest[school_id] = (year, name)
+    names = {school_id: name for school_id, (_, name) in latest.items()}
+    # 単独で出ていない学校は、連合チームの構成校の表記（その連合が出た最も新しい年のもの）
+    members: dict[str, tuple[int, str]] = {}
+    for row in _read_rows(history / "summer_local_union_members.csv"):
+        school_id = row["school_id"]
+        key = (row["prefecture_code"], row["member_name"])
+        if not school_id or school_id in names or key in old_names:
+            continue
+        year = union_years.get((row["prefecture_code"], row["team_name"]), 0)
+        if school_id not in members or year >= members[school_id][0]:
+            members[school_id] = (year, row["member_name"])
+    names.update({school_id: name for school_id, (_, name) in members.items()})
+    return names
+
+
 class SchoolNames:
     """学校ID → 短い表示名。"""
 
@@ -92,8 +147,11 @@ class SchoolNames:
         path = Path(config_root) / OVERRIDES_PATH
         overrides = json.loads(path.read_text(encoding="utf-8"))["overrides"]
         prefectures = prefecture_names(repo.data_dir)
+        nikkan = nikkan_names(Path(config_root).parent / HISTORY_DIR)
+        fixed = set(overrides) | set(nikkan)
         self._names = {
-            school_id: overrides.get(school_id)
+            school_id: nikkan.get(school_id)
+            or overrides.get(school_id)
             or short_name(row, prefectures.get(row.get("prefecture_code"), ""))
             for school_id, row in repo.schools.items()
         }
@@ -105,7 +163,7 @@ class SchoolNames:
         for school_id, row in repo.schools.items():
             name = self._names[school_id]
             if (
-                school_id not in overrides
+                school_id not in fixed
                 and row.get("ownership_type") == "municipal"
                 and taken[(row.get("prefecture_code"), name)] > 1
             ):
