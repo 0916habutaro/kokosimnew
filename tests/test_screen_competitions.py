@@ -278,7 +278,10 @@ class SchoolNameTests(unittest.TestCase):
                 "2021,22,丙丁第一,FAKE-A,戊己,FAKE-B\n"
                 "2024,22,丙丁一,FAKE-A,戊己,FAKE-B\n"
                 "2025,22,庚辛,FAKE-C,旧戊己,FAKE-B\n"
-                "2025,22,庚辛,FAKE-C,壬癸・子丑,\n",
+                "2025,22,庚辛,FAKE-C,壬癸・子丑,\n"
+                "2021,22,庚辛,FAKE-C,寅卯・旧辰巳,\n"
+                "2024,22,庚辛,FAKE-C,辰巳・午未,\n"
+                "2022,22,庚辛,FAKE-C,旧辰巳・午未,\n",
                 encoding="utf-8",
             )
             (history / "summer_local_team_aliases.csv").write_text(
@@ -289,11 +292,17 @@ class SchoolNameTests(unittest.TestCase):
             (history / "summer_local_union_members.csv").write_text(
                 "prefecture_code,team_name,member_name,school_id\n"
                 "22,壬癸・子丑,壬癸,FAKE-D\n"
-                "22,壬癸・子丑,子丑,\n",
+                "22,壬癸・子丑,子丑,\n"
+                "22,寅卯・旧辰巳,旧辰巳,FAKE-E\n"
+                "22,辰巳・午未,辰巳,FAKE-E\n"
+                "22,旧辰巳・午未,旧辰巳,FAKE-E\n",
                 encoding="utf-8",
             )
             self.assertEqual(
-                {"FAKE-A": "丙丁一", "FAKE-B": "戊己", "FAKE-C": "庚辛", "FAKE-D": "壬癸"},
+                {
+                    "FAKE-A": "丙丁一", "FAKE-B": "戊己", "FAKE-C": "庚辛",
+                    "FAKE-D": "壬癸", "FAKE-E": "辰巳",
+                },
                 nikkan_names(history),
             )
             self.assertEqual({}, nikkan_names(history / "none"))
