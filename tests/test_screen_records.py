@@ -176,6 +176,15 @@ class AutumnEntrantTests(unittest.TestCase):
         detail = self.data.entrant(2026, senbatsu, entrants[0]["school_id"])
         self.assertTrue(detail["results"])
         self.assertTrue(all("秋" in r["competition_name"] for r in detail["results"]))
+        # 秋季県大会（competition_level が prefectural）も予選に入る（地区大会だけにならない）
+        levels = {
+            self.data.service.repo.competitions[game["competition_id"]]["competition_level"]
+            for row in entrants
+            for result in self.data.entrant(2026, senbatsu, row["school_id"])["results"]
+            for game in result["games"]
+        }
+        self.assertIn("prefectural", levels)
+        self.assertIn("regional", levels)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ from .match_wording import load_wording
 from ..match_facts import actual_match_date
 from .coach_views import CoachHistory, official_record, tournament_record
 from ..competition_records import competition_records
+from ..competition_snapshots import PREFECTURAL_LEVELS
 from .koshien_records import (
     KINDS as KOSHIEN_KINDS,
     RECORDS_PATH as KOSHIEN_RECORDS_PATH,
@@ -885,7 +886,8 @@ class GameScreenData:
     def entrant(self, school_year, competition_id: str, school_id: str) -> dict:
         """出場校一覧の右の詳細：総合ランク・レーダー・予選の成績と勝ち上がり。
 
-        予選は、夏の甲子園なら夏の地方大会、選抜・神宮なら秋の都道府県大会と地区大会。"""
+        予選は、夏の甲子園なら夏の地方大会、選抜・神宮なら秋の都道府県大会と地区大会。
+        都道府県の大会は、夏の地方大会（local）も春季・秋季の県大会（prefectural）も入れる。"""
         year = int(school_year)
         competition = self.service.repo.competitions.get(competition_id, {})
         segment = (
@@ -895,7 +897,7 @@ class GameScreenData:
         results = sorted(
             (
                 r for r in self._results(year).get(school_id, [])
-                if r["segment"] == segment and r["level"] in ("local", "regional")
+                if r["segment"] == segment and (r["level"] in PREFECTURAL_LEVELS or r["level"] == "regional")
             ),
             key=lambda r: r["first_date"],
         )
