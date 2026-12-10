@@ -55,7 +55,7 @@ CATEGORIES = (
     (("strength_prediction",), "試合"), (("strength_prediction_comparison",), "試合"),
     (("tactics",), "作戦"), (("situations",), "作戦"),
     (("substitutions",), "采配"), (("lineup",), "采配"), (("lineup_changes",), "采配"),
-    (("splits",), "打撃"), (("platoon_within",), "打撃"),
+    (("splits",), "打撃"), (("platoon_within",), "打撃"), (("lineup_depth",), "打線の厚み"),
     (("ability_distribution",), "選手"), (("first_year_koshien_bench_share",), "甲子園"),
     (("rosters",), "選手"), (("recruitment",), "選手"), (("sizes",), "部員"), (("reputation_top50",), "評判"),
     (("prefecture_reputation",), "評判"), (("intake_quality_z_mean",), "選手"),
@@ -67,7 +67,7 @@ CATEGORIES = (
 )
 
 CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園の公立割合", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
-                  "采配", "打撃", "選手", "部員", "評判", "連合", "大会の方式", "その他")
+                  "采配", "打撃", "打線の厚み", "選手", "部員", "評判", "連合", "大会の方式", "その他")
 
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
 LABELS = {
@@ -94,6 +94,12 @@ LABELS = {
     "defensive_replacements": "守備固め", "pinch_hit_average": "代打の打率", "pinch_hit_at_bats": "代打の打数",
     "blowout_rest": "大差で休ませた", "blowout_rest_team_games": "大差で休ませたチーム試合",
     "pitcher_shuffle": "投手の配置転換", "lineup_changes": "顔ぶれ・打順の変更", "lineup": "打順",
+    "lineup_depth": "打線の厚み（夏の初戦の先発9人）", "SA": "評判S・A",
+    "lineups": "打線の数", "both_c_mean": "ミート・パワー両方C以上の人数",
+    "both_c_7plus_share": "両方C以上が7人以上の打線", "both_c_5plus_share": "両方C以上が5人以上の打線",
+    "both_b_mean": "両方B以上の人数", "either_b_all9_share": "片方でもB以上が9人全員の打線",
+    "either_b_7plus_share": "片方でもB以上が7人以上の打線", "weakest_mean": "一番弱い打者の打撃",
+    "strongest_mean": "一番強い打者の打撃", "no_weak_share": "弱い打者（ミートもパワーも55未満）がいない打線",
     "splits": "左右別", "platoon_within": "対右・対左の差", "situations": "場面ごとの作戦",
     "steal_kinds": "重盗・本盗", "composure": "度胸", "fielding": "守備",
     "strength_prediction": "総合力による勝敗予測", "accuracy": "的中率",

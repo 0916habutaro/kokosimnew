@@ -129,6 +129,9 @@ MAIN_BATTER = ("contact", "power", "plate_discipline", "speed", "fielding", "arm
 MAIN_PITCHER = ("control", "stamina", "stuff", "strikeout")
 PITCHER_SHAPE = (*MAIN_PITCHER, "velocity_kmh")
 BALANCED_BATTER = ("contact", "power", "speed", "fielding", "arm_strength")
+# 打線の厚み：打撃の値は3つの平均。弱い打者はミートもパワーもこの値未満
+DEPTH_ABILITIES = ("contact", "power", "plate_discipline")
+DEPTH_WEAK = 55
 
 
 def tendency_band(value) -> str | None:
@@ -200,8 +203,9 @@ class BalanceTally:
     """1つのシードの試合と名簿を集める（年度ごと）。"""
 
     def __init__(self, kind_of, history: dict[str, set[int]], rankings: dict,
-                 min_team_games: int = 1):
+                 min_team_games: int = 1, depth: "LineupDepth | None" = None):
         self.kind_of = kind_of
+        self.depth = depth                      # 打線の厚み（夏の地方大会・夏の甲子園の初戦の先発9人）
         self.min_team_games = min_team_games
         self.history = history
         self.rankings = rankings
@@ -247,13 +251,16 @@ class BalanceTally:
         self.by_tendency = defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0, 0]))
 
     def add_match(self, competition_id: str, detail: dict, coach_of=None, bats_of=None,
-                  ability_of=None) -> None:
+                  ability_of=None, batting_of=None, group_of=None) -> None:
         """``coach_of(学校ID)`` はその試合の監督（小技・機動力・交代の傾向を見る。なければ None）。
         ``bats_of(学校ID, 選手ID, 大会ID)`` は打者の打つ側（R・L・S。左右別の打率に使う）。
         ``ability_of(学校ID, 選手ID, 大会ID)`` は (走力, パワー)（打順の指標に使う。なければ None）。
+        ``batting_of`` と ``group_of`` は打線の厚み（``LineupDepth``）に使う。
         学校IDは試合に出たチーム（連合なら代表校）。選手は本来の所属校の名簿から引く。"""
         year = int(detail["reference_year"])
         kind = self.kind_of(competition_id)
+        if batting_of is not None and self.depth is not None and kind in (LOCAL, KOSHIEN):
+            self.depth.add(year, kind, competition_id, detail, batting_of, group_of)
         self.games[(year, kind)].append(
             (int(detail["team1_score"]), int(detail["team2_score"]), int(detail["last_inning"])))
         if kind == KOSHIEN:
@@ -929,6 +936,9 @@ class BalanceTally:
             lineup = self._lineup_summary(year)
             if lineup:
                 row["lineup"] = lineup
+            depth = self.depth.summary(year) if self.depth is not None else {}
+            if depth:
+                row["lineup_depth"] = depth
             splits = self.splits.get(year)
             if splits:
                 row["splits"] = {key: {"at_bats": ab, "average": round(h / ab, 3)}
@@ -1800,17 +1810,21 @@ class SituationCounter:
 
 
 class HandLookup:
-    """選手ID → 打つ側と (走力, パワー)（名簿から。学校・年度ごとに1回だけ引く。能力は引いた日の値）。"""
+    """選手ID → 打つ側と打撃の能力（名簿から。学校・年度ごとに1回だけ引く。能力は年度ごとに、その年度で
+    最初に引いた日の値）。"""
 
     def __init__(self):
         self.bats: dict[str, str] = {}
-        self.batting: dict[str, tuple[int, int]] = {}
-        self.loaded: set[tuple[int, str]] = set()
+        self.batting: dict[tuple[int, str], tuple[int, int]] = {}   # (年度, 選手ID) → (走力, パワー)
+        self.loaded: set[tuple[int, int, str]] = set()               # (年度, 名簿の年度, 学校)
 
     def abilities(self, book, year: int, school_ids, player_id: str) -> tuple[int, int] | None:
-        """``school_ids`` は探す学校の順（連合チームは代表校と構成校）。"""
-        self.side(book, year, school_ids, player_id)
-        return self.batting.get(player_id)
+        """(走力, パワー)。``school_ids`` は探す学校の順（連合チームは代表校と構成校）。"""
+        for school_id in school_ids:
+            if (year, player_id) in self.batting:
+                break
+            self.lookup(book, year, school_id, player_id)
+        return self.batting.get((year, player_id))
 
     def side(self, book, year: int, school_ids, player_id: str) -> str | None:
         """打つ側。``school_ids`` は探す学校の順（連合チームは代表校と構成校）。"""
@@ -1823,23 +1837,115 @@ class HandLookup:
     def lookup(self, book, year: int, school_id: str, player_id: str) -> str | None:
         from game_core.roster_book import SCALARS
 
-        if player_id not in self.bats:
-            for each in (year, year - 1):
-                if (each, school_id) in self.loaded:
-                    continue
-                self.loaded.add((each, school_id))
-                try:
-                    players = book.roster(each, school_id).players
-                except (KeyError, ValueError):
-                    continue
-                self.bats.update({p.player_id: p.bats for p in players})
-                speed, power = SCALARS.index("speed"), SCALARS.index("power")
-                for p in players:
-                    values = book.state(p).values
-                    self.batting[p.player_id] = (values[speed], values[power])
-                if player_id in self.bats:
-                    break
+        speed, power = SCALARS.index("speed"), SCALARS.index("power")
+        for each in (year, year - 1):
+            if (year, player_id) in self.batting:
+                break
+            if (year, each, school_id) in self.loaded:
+                continue
+            self.loaded.add((year, each, school_id))
+            try:
+                players = book.roster(each, school_id).players
+            except (KeyError, ValueError):
+                continue
+            for p in players:
+                self.bats.setdefault(p.player_id, p.bats)
+                values = book.state(p).values
+                self.batting.setdefault((year, p.player_id), (values[speed], values[power]))
         return self.bats.get(player_id)
+
+
+def current_batting(book, year: int, school_ids, player_ids) -> dict[str, tuple[int, int, int]]:
+    """選手ID → (ミート, パワー, 選球眼)。名簿の今の値（試合の翌日）。``school_ids`` は探す学校の順
+    （連合チームは代表校と構成校）。その年度の名簿になければ前の年度の名簿（3月の大会）。"""
+    from game_core.roster_book import SCALARS
+
+    index = [SCALARS.index(key) for key in DEPTH_ABILITIES]
+    wanted, out = set(player_ids), {}
+    for school_id in school_ids:
+        for each in (year, year - 1):
+            if wanted <= out.keys():
+                return out
+            try:
+                players = book.roster(each, school_id).players
+            except (KeyError, ValueError):
+                continue
+            for p in players:
+                if p.player_id in wanted and p.player_id not in out:
+                    values = book.state(p).values
+                    out[p.player_id] = tuple(values[i] for i in index)
+    return out
+
+
+class LineupDepth:
+    """打線の厚み：夏の地方大会・夏の甲子園の各校の初戦の先発9人の、ミート・パワー・選球眼。
+
+    学校の区分（評判のランク。S・Aは1つ。公立・私立）は ``group_of(学校ID)`` → (ランク, 公立・私立・None)。
+    能力は ``batting_of(学校ID, 選手IDの並び, 大会ID)`` → 選手ID → (ミート, パワー, 選球眼)（試合の年度の値）。"""
+
+    def __init__(self, bands: dict[str, int], weak: int = DEPTH_WEAK):
+        self.c, self.b, self.weak = int(bands["C"]), int(bands["B"]), weak
+        self.seen: set[tuple[int, str, str]] = set()          # (年度, 大会の種類, 学校)
+        self.lineups = defaultdict(list)                      # (年度, 大会の種類, 区分の鍵) → 打線ごとの値
+
+    def add(self, year: int, kind: str, competition_id: str, detail: dict, batting_of, group_of) -> None:
+        for part in detail.get("team_participation") or []:
+            school = part["school_id"]
+            if (year, kind, school) in self.seen:
+                continue
+            self.seen.add((year, kind, school))
+            order = [slot["player_id"] for slot in part.get("starting_lineup") or ()]
+            if len(order) != 9:
+                continue
+            values = batting_of(school, order, competition_id)
+            if len(values) != 9:
+                continue
+            row = self.lineup(values.values())
+            rank, ownership = group_of(school) if group_of else (None, None)
+            band = "SA" if rank in ("S", "A") else rank
+            keys = [("all",)]
+            if band:
+                keys += [(band, "all")] + ([(band, ownership)] if ownership else [])
+            for key in keys:
+                self.lineups[(year, kind, key)].append(row)
+
+    def lineup(self, values) -> tuple:
+        """(両方C以上, 両方B以上, 片方でもB以上, 一番弱い打者, 一番強い打者, 弱い打者の数)。"""
+        values = list(values)
+        bats = [sum(v) / len(v) for v in values]
+        return (sum(c >= self.c and p >= self.c for c, p, _ in values),
+                sum(c >= self.b and p >= self.b for c, p, _ in values),
+                sum(c >= self.b or p >= self.b for c, p, _ in values),
+                min(bats), max(bats),
+                sum(c < self.weak and p < self.weak for c, p, _ in values))
+
+    @staticmethod
+    def stats(rows) -> dict:
+        n = len(rows)
+        both_c, both_b, either_b, low, high, weak = zip(*rows)
+        return {
+            "lineups": n,
+            "both_c_mean": round(statistics.mean(both_c), 3),
+            "both_c_7plus_share": round(sum(v >= 7 for v in both_c) / n, 4),
+            "both_c_5plus_share": round(sum(v >= 5 for v in both_c) / n, 4),
+            "both_b_mean": round(statistics.mean(both_b), 3),
+            "either_b_all9_share": round(sum(v == 9 for v in either_b) / n, 4),
+            "either_b_7plus_share": round(sum(v >= 7 for v in either_b) / n, 4),
+            "weakest_mean": round(statistics.mean(low), 2),
+            "strongest_mean": round(statistics.mean(high), 2),
+            "no_weak_share": round(sum(v == 0 for v in weak) / n, 4),
+        }
+
+    def summary(self, year: int) -> dict:
+        out: dict = {}
+        for (each, kind, key), rows in sorted(self.lineups.items()):
+            if each != year or not rows:
+                continue
+            node = out.setdefault("local" if kind == LOCAL else "koshien", {})
+            for part in key[:-1]:
+                node = node.setdefault(part, {})
+            node[key[-1]] = self.stats(rows)
+        return out
 
 
 class _ExportWriters:
@@ -2081,9 +2187,10 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     members = repo.hardball_school_prefectures()
     group_of = school_group(repo, public_ownership_types())
     historical_rates = actual_prefecture_rates()
+    scale = _load_json(ROOT / "config" / "abilities" / "ability_scale_v1.json")["display_bands"]
     tally = BalanceTally(competition_kinds(repo), summer_history(),
                          _load_json(ROOT / "config" / "stats" / "player_rankings_v1.json"),
-                         min_team_games)
+                         min_team_games, LineupDepth({row["grade"]: row["min"] for row in scale}))
     overall_weights = _load_json(ROOT / "config" / "screen" / "screen_v1.json")["school_overall_weights"]
     situations = SituationCounter(tally.kind_of, overall_weights=overall_weights,
                                   reference_abilities=reference_abilities)
@@ -2142,10 +2249,15 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
                     schools = (school_id, *partners(competition_id, school_id))
                     return hands.side(state.rosters, school_year_of(on), schools, player_id)
 
+                def batting_of(school_id, player_ids, competition_id, on=played_on, partners=partners):
+                    schools = (school_id, *partners(competition_id, school_id))
+                    return current_batting(state.rosters, school_year_of(on), schools, player_ids)
+
                 for key in list(pending):
                     competition_id, match_id = key.split(":", 1)
                     detail = pending.pop(key)
-                    tally.add_match(competition_id, detail, coach_of, bats_of, ability_of)
+                    tally.add_match(competition_id, detail, coach_of, bats_of, ability_of, batting_of,
+                                    lambda school: (power.ranks.get(school), group_of(school)))
                     power.add_match(competition_id, detail, played_on,
                                     rounds_left(season, competition_id, match_id), coach_of)
                     # 最初の日の試合は4月1日の集計（power.ranks）より前に来るので、評判から引く
@@ -2336,6 +2448,28 @@ def format_player_shape(shape: dict) -> list[str]:
     return lines
 
 
+def format_lineup_depth(depth: dict) -> list[str]:
+    """打線の厚み（夏の初戦の先発9人）の行。"""
+    def cell(name, c):
+        return (f"{name}（{c['lineups']:g}） 両方C以上 {c['both_c_mean']:.2f}人・7人以上 {c['both_c_7plus_share']:.1%}"
+                f"・5人以上 {c['both_c_5plus_share']:.1%} / 両方B以上 {c['both_b_mean']:.2f}人"
+                f" / 片方でもB以上 9人 {c['either_b_all9_share']:.1%}・7人以上 {c['either_b_7plus_share']:.1%}"
+                f" / 打撃 最弱 {c['weakest_mean']:.1f}・最強 {c['strongest_mean']:.1f}"
+                f" / 弱い打者なし {c['no_weak_share']:.1%}")
+    lines = ["  打線の厚み（夏の初戦の先発9人。ミート・パワー。打撃はミート・パワー・選球眼の平均。"
+             f"弱い打者はミートもパワーも{DEPTH_WEAK}未満）"]
+    for scope, title in (("koshien", "夏の甲子園"), ("local", "夏の地方大会")):
+        groups = depth.get(scope) or {}
+        if "all" in groups:
+            lines.append("    " + cell(title, groups["all"]))
+        for band in ("SA", "B", "C", "D", "E"):
+            for key, name in (("all", ""), ("私立", "私立"), ("公立", "公立")):
+                if c := (groups.get(band) or {}).get(key):
+                    label = "S・A" if band == "SA" else band
+                    lines.append("      " + cell(f"{title} {name}{label}", c))
+    return lines
+
+
 def format_report(seed_label: str, report: dict, actual: dict | None = None) -> str:
     lines = [f"== {seed_label}"]
     years = sorted(y for y in report if y != POWER_KEY)
@@ -2505,6 +2639,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                                  f"{share(cell.get('leadoff_top2_speed'))}・{share(cell.get('cleanup_top_power'))}"
                                  f"（{cell['teams']}）"
                                  for band, cell in lu["by_tendency"].items()))
+        if depth := row.get("lineup_depth"):
+            lines.extend(format_lineup_depth(depth))
         lc = row.get("lineup_changes")
         if lc:
             a = lc["all"]
