@@ -145,6 +145,46 @@ class PlayerTalentTests(unittest.TestCase):
         weak = [self._snapshot(f"FAKE-W{i}", roster_no, -1.5) for i in range(40) for roster_no in range(1, 8)]
         self.assertGreater(statistics.mean(contact), statistics.mean(s.contact for s in weak) + 5)
 
+    def test_school_quality_above_the_knee_goes_to_prospects(self):
+        """強豪校の入部品質は有望な新入生の打撃に全部効き、それ以外の野手の打撃には knee_z を超えた分が
+        weight 倍だけ効く。打撃以外の能力と、素質そのもの（talent）は変わらない。"""
+        upper = self.generator.params["talent_model"]["non_prospect_upper"]
+        knee, weight = float(upper["knee_z"]), float(upper["weight"])
+        capped = set(upper["abilities"])
+        part = self.generator.school_part
+        strong = knee + 1.5
+        self.assertAlmostEqual(strong, part(strong, prospect=True, pitcher=False))
+        self.assertAlmostEqual(knee + weight * 1.5, part(strong, prospect=False, pitcher=False))
+        if upper.get("fielders_only"):
+            self.assertAlmostEqual(strong, part(strong, prospect=False, pitcher=True))
+        # knee_z 以下の学校は変わらない
+        for z in (knee - 1.5, knee):
+            self.assertAlmostEqual(z, part(z, prospect=False, pitcher=False))
+
+        def talents(z, prospect):
+            return [self.generator.talent(_player(f"FAKE-K{i}", 1), self._profile(f"FAKE-K{i}", z), SEED,
+                                          prospect=prospect) for i in range(300)]
+        strong_talents, knee_talents = talents(strong, False), talents(knee, False)
+        gap = statistics.mean(t.capped for t in strong_talents) - statistics.mean(t.capped for t in knee_talents)
+        self.assertAlmostEqual(weight * 1.5, gap, delta=0.1)
+        self.assertAlmostEqual(1.5, statistics.mean(t.talent for t in strong_talents)
+                               - statistics.mean(t.talent for t in knee_talents), delta=0.1)
+        bonus = float(upper.get("prospect_batting_bonus", 0.0))
+        clip = float(self.generator.params["talent_model"]["clip"]["max"])
+        self.assertTrue(all(abs(t.capped - min(clip, t.talent + bonus)) < 1e-5 for t in talents(strong, True)))
+        # 能力：強豪校の有望でない野手は、打撃だけが knee_z の学校に近い
+        def mean_ability(z, ability):
+            values = []
+            for i in range(200):
+                player = _player(f"FAKE-AB{i}", 1)
+                values.append(getattr(self.generator._adjust_snapshot(
+                    base=self.generator.base_generator.generate(player, 2027, SEED), player=player,
+                    profile=self._profile(player.school_id, z), is_prospect=False), ability))
+            return statistics.mean(values)
+        batting = next(iter(sorted(capped)))
+        self.assertLess(mean_ability(strong, batting) - mean_ability(knee, batting), 3)
+        self.assertGreater(mean_ability(strong, "fielding") - mean_ability(knee, "fielding"), 6)
+
     def test_pitcher_types_split_velocity_and_control(self):
         pitchers = [
             self._snapshot(f"FAKE-PT{i}", roster_no, 0.5, position="P")
