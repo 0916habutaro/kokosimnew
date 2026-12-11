@@ -492,8 +492,12 @@ def validate_school_intake(
                            "school_intake.talent_model.non_prospect_upper.prospect_batting_bonus") < 0:
             raise ValueError("school intake: talent_model.non_prospect_upper.prospect_batting_bonus must be >= 0")
         abilities = upper.get("abilities")
-        if not isinstance(abilities, list) or not abilities or not set(abilities) <= set(catalog_ids):
-            raise ValueError("school intake: talent_model.non_prospect_upper.abilities must list known abilities")
+        # 補正が効くのは素質から引く能力（打者・捕手・投手の数値）だけ。守備位置の適性・球種は対象外
+        scalar_ids = set().union(*expected.values())
+        if not isinstance(abilities, list) or not abilities or not set(abilities) <= scalar_ids:
+            raise ValueError(
+                "school intake: talent_model.non_prospect_upper.abilities must list batter, catcher or pitcher abilities"
+            )
     prospects = talent.get("prospects")
     if not isinstance(prospects, dict):
         raise ValueError("school intake: talent_model.prospects required")
