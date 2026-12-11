@@ -360,6 +360,8 @@ class PlayerTalent:
     prospect: bool
     batter_type: str
     pitcher_type: str | None
+    # ``non_prospect_upper`` の能力（打撃）に使う素質。学校・年度の分を抑えたもの（なければ talent）
+    capped: float | None = None
 
 
 def poisson(rng, mean: float) -> int:
@@ -523,6 +525,23 @@ class SchoolAwarePlayerAbilityGenerator:
         memo[key] = chosen
         return set(chosen)
 
+    def school_part(self, quality_z: float, *, prospect: bool, pitcher: bool) -> float:
+        """``non_prospect_upper`` の能力に使う、素質のうち学校・年度の分（入部品質 z × school_weight）。
+        有望な新入生でない部員は knee_z を超えた分を weight 倍にする（強豪校の打線の強さを上の選手の層で出す）。"""
+        model = self.params["talent_model"]
+        z = float(quality_z)
+        upper = model.get("non_prospect_upper")
+        if upper and not prospect and not (pitcher and upper.get("fielders_only")):
+            knee = float(upper["knee_z"])
+            if z > knee:
+                z = knee + float(upper["weight"]) * (z - knee)
+        return z * float(model["school_weight"])
+
+    def capped_abilities(self) -> frozenset[str] | None:
+        """学校・年度の分を抑えた素質を使う能力（None なら抑えない）。"""
+        upper = self.params["talent_model"].get("non_prospect_upper")
+        return frozenset(upper["abilities"]) if upper else None
+
     def talent(
         self, player: Player, profile: SchoolIntakeProfile, base_seed: int,
         *, prospect: bool, rng=None,
@@ -532,17 +551,20 @@ class SchoolAwarePlayerAbilityGenerator:
         personal_stddev = model["player_stddev"]
         if player.primary_position != "P":
             personal_stddev = model.get("fielder_stddev", personal_stddev)
-        value = (
-            profile.intake_quality_z * float(model["school_weight"])
-            + rng.gauss(0.0, float(personal_stddev))
-        )
+        school = profile.intake_quality_z * float(model["school_weight"])
+        value = school + rng.gauss(0.0, float(personal_stddev))
         bonus = rng.gauss(
             float(model["prospects"]["bonus_mean"]), float(model["prospects"]["bonus_stddev"]),
         )
         if prospect:
             value += max(0.0, bonus)
+        capped = value - school + self.school_part(
+            profile.intake_quality_z, prospect=prospect, pitcher=player.primary_position == "P")
+        if prospect and (upper := model.get("non_prospect_upper")):
+            capped += float(upper.get("prospect_batting_bonus", 0.0))
         clip = model["clip"]
         value = _clamp_float(value, float(clip["min"]), float(clip["max"]))
+        capped = _clamp_float(capped, float(clip["min"]), float(clip["max"]))
         types = self.params["player_types"]
         batter_type = _pick_type(types["batter"], rng.random())
         pitcher_roll = rng.random()
@@ -550,7 +572,7 @@ class SchoolAwarePlayerAbilityGenerator:
             _pick_type(types["pitcher"], pitcher_roll)
             if player.primary_position == "P" else None
         )
-        return PlayerTalent(round(value, 6), prospect, batter_type, pitcher_type)
+        return PlayerTalent(round(value, 6), prospect, batter_type, pitcher_type, round(capped, 6))
 
     def platoon_trait(self, player: Player, rng) -> str | None:
         """一部の選手だけの左右の得意・不得意（野手は対左投手、投手は対左打者）。
@@ -618,6 +640,7 @@ class SchoolAwarePlayerAbilityGenerator:
 
         deferred: dict[str, int] = {}
         scalar_kind = "scalar" if player.primary_position == "P" else "fielder"
+        capped_ids = self.capped_abilities() or frozenset()
         pitcher_type = self.params["player_types"]["pitcher"].get(talent.pitcher_type, {})
         lower_caps = pitcher_type.get("lower_soft_cap", {})
 
@@ -626,9 +649,10 @@ class SchoolAwarePlayerAbilityGenerator:
             noise = rng.gauss(0.0, 1.0)
             defaults = generation["scalar_defaults"]
             load, tilt, noise_scale = self._shape(talent, ability_id)
+            base_talent = talent.capped if ability_id in capped_ids and talent.capped is not None else talent.talent
             raw = (
                 float(params.get("mean", defaults["mean"]))
-                + weight * load * talent.talent + tilt
+                + weight * load * base_talent + tilt
                 + float(params.get("stddev", defaults["stddev"])) * noise_scale * noise
             )
             if lower := lower_caps.get(ability_id):

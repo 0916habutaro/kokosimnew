@@ -252,6 +252,17 @@ class Stage13B1AbilityDesignGovernanceTests(unittest.TestCase):
                     catalog=self.catalog,
                 )
 
+    def test_intake_non_prospect_upper_accepts_only_drawn_abilities(self):
+        """補正が効かない能力（守備位置の適性・球種）を指定すると検証で止まる。"""
+        for ability_id in ("position_aptitude", "pitch_repertoire", "no_such_ability"):
+            payload = copy.deepcopy(self.intake.payload)
+            payload["talent_model"]["non_prospect_upper"]["abilities"] = ["contact", ability_id]
+            with self.subTest(ability_id=ability_id), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "intake.json"
+                path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    validate_school_intake(load_config(path), catalog=self.catalog)
+
     def test_generation_school_match_bonus_is_rejected(self):
         payload = copy.deepcopy(self.generation.payload)
         payload["school_context"]["direct_match_strength_bonus"] = True

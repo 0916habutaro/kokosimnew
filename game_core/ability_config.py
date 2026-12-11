@@ -480,6 +480,24 @@ def validate_school_intake(
         talent["fielder_stddev"], "school_intake.talent_model.fielder_stddev",
     ) < 0:
         raise ValueError("school intake: talent_model.fielder_stddev must be >= 0")
+    if (upper := talent.get("non_prospect_upper")) is not None:
+        if not isinstance(upper, dict):
+            raise ValueError("school intake: talent_model.non_prospect_upper must be an object")
+        _require_number(upper.get("knee_z"), "school_intake.talent_model.non_prospect_upper.knee_z")
+        if not 0 <= _require_number(upper.get("weight"), "school_intake.talent_model.non_prospect_upper.weight") <= 1:
+            raise ValueError("school intake: talent_model.non_prospect_upper.weight must be in [0, 1]")
+        if not isinstance(upper.get("fielders_only", False), bool):
+            raise ValueError("school intake: talent_model.non_prospect_upper.fielders_only must be a boolean")
+        if _require_number(upper.get("prospect_batting_bonus", 0.0),
+                           "school_intake.talent_model.non_prospect_upper.prospect_batting_bonus") < 0:
+            raise ValueError("school intake: talent_model.non_prospect_upper.prospect_batting_bonus must be >= 0")
+        abilities = upper.get("abilities")
+        # 補正が効くのは素質から引く能力（打者・捕手・投手の数値）だけ。守備位置の適性・球種は対象外
+        scalar_ids = set().union(*expected.values())
+        if not isinstance(abilities, list) or not abilities or not set(abilities) <= scalar_ids:
+            raise ValueError(
+                "school intake: talent_model.non_prospect_upper.abilities must list batter, catcher or pitcher abilities"
+            )
     prospects = talent.get("prospects")
     if not isinstance(prospects, dict):
         raise ValueError("school intake: talent_model.prospects required")
