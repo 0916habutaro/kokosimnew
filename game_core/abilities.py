@@ -185,9 +185,14 @@ def _subset_inclusion(weights: Sequence[float], count_shares: dict[int, float]) 
     return out
 
 
+WEIGHT_FLOOR = 1e-9  # 当てはめで重みが丸めで0にならないようにする下限（抽選にはほぼ効かない）
+
+
 def fit_selection_weights(types: Sequence[str], holding: dict, count_shares: dict) -> dict[str, float]:
     """球種ごとの「持っている投手の割合」の目安に合う、選ぶ重み。変化球の数の分布は ``count_shares``。
-    目安が0の球種は重み0（当てはめにも抽選にも入れない）。選べる球種より多い数は、選べる数に寄せる。"""
+    目安が0の球種は重み0（当てはめにも抽選にも入れない）。選べる球種より多い数は、選べる数に寄せる。
+    目安と数の分布が両立しない（例：選べる球種が少なく、どれも必ず選ばれる）ときは、目安に近い重みで
+    打ち切る（重みは ``WEIGHT_FLOOR`` より小さくしない）。"""
     chosen = [t for t in types if float(holding[t]) > 0]
     out = dict.fromkeys(types, 0.0)
     if not chosen:
@@ -202,9 +207,9 @@ def fit_selection_weights(types: Sequence[str], holding: dict, count_shares: dic
         inclusion = _subset_inclusion(weights, shares)
         if max(abs(a - b) for a, b in zip(inclusion, target)) < 1e-6:
             break
-        weights = [w * t / p for w, t, p in zip(weights, target, inclusion)]
+        weights = [w * t / p if p > 0 else w for w, t, p in zip(weights, target, inclusion)]
         scale = sum(weights)
-        weights = [w / scale for w in weights]
+        weights = [max(WEIGHT_FLOOR, w / scale) for w in weights]
     out.update(zip(chosen, weights))
     return out
 
@@ -219,6 +224,7 @@ class PitchMixModel:
         self.breaking = tuple(t for t in self.types if t != FASTBALL)
         counts = settings["breaking_count"]
         self.max_breaking = int(counts["max"])
+        self.max_pitches = self.max_breaking + 1  # 持てる球種の数の上限（ストレート＋変化球）
         self.entry_shares = {
             hand: [float(counts["entry_shares"][hand].get(str(k), 0.0)) for k in range(1, self.max_breaking + 1)]
             for hand in HANDS
@@ -314,6 +320,7 @@ class PlayerAbilityGenerator:
         self.scale = self.configs["ability_scale_v1"]
         self.generation = self.configs["player_generation_v1"]
         self.params = self.generation.payload
+        self.max_pitches = pitch_mix_model(self.params["pitch_repertoire"]).max_pitches
 
     @staticmethod
     def _config_fields(
@@ -489,7 +496,7 @@ class PlayerAbilityGenerator:
             position_aptitude=aptitudes,
             pitch_repertoire=repertoire,
         )
-        validate_ability_snapshot(snapshot)
+        validate_ability_snapshot(snapshot, max_pitches=self.max_pitches)
         return snapshot
 
     def iter_roster(
@@ -522,15 +529,9 @@ class PlayerAbilityGenerator:
             )
 
 
-@lru_cache(maxsize=1)
-def max_pitch_count() -> int:
-    """持てる球種の数の上限（ストレート＋変化球の上限。``player_generation_v1`` の ``breaking_count.max``）。"""
-    path = Path(__file__).resolve().parents[1] / "config" / "abilities" / "player_generation_v1.json"
-    settings = json.loads(path.read_text(encoding="utf-8"))
-    return int(settings["pitch_repertoire"]["breaking_count"]["max"]) + 1
-
-
-def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
+def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot, *, max_pitches: int) -> None:
+    """``max_pitches`` は持てる球種の数の上限。使っている設定の ``PitchMixModel.max_pitches`` を渡す
+    （生成・編集・出力で同じ上限を使う）。"""
     if snapshot.bats not in ("R", "L", "S") or snapshot.throws not in ("R", "L"):
         raise ValueError(f"{snapshot.player_id}: invalid bats/throws")
     if snapshot.platoon_trait is not None and snapshot.platoon_trait not in PLATOON_TRAITS:
@@ -585,7 +586,7 @@ def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
 
     repertoire = snapshot.pitch_repertoire
     if is_pitcher:
-        if not 2 <= len(repertoire) <= max_pitch_count():
+        if not 2 <= len(repertoire) <= max_pitches:
             raise ValueError(
                 f"{snapshot.player_id}: invalid pitch count {len(repertoire)}"
             )
@@ -623,6 +624,8 @@ def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
 def write_ability_snapshots_csv(
     snapshots: Iterable[PlayerAbilitySnapshot],
     path: str | Path,
+    *,
+    max_pitches: int,
 ) -> dict:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -664,7 +667,7 @@ def write_ability_snapshots_csv(
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for snapshot in snapshots:
-            validate_ability_snapshot(snapshot)
+            validate_ability_snapshot(snapshot, max_pitches=max_pitches)
             row = {
                 key: getattr(snapshot, key)
                 for key in fieldnames

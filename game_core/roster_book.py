@@ -831,7 +831,7 @@ class RosterBook:
         for player, snapshot in zip(players, snapshots, strict=True):
             if snapshot.player_id != player.player_id or snapshot.school_id != player.school_id:
                 raise ValueError("編集対象の選手IDが一致しません")
-            validate_ability_snapshot(snapshot)
+            validate_ability_snapshot(snapshot, max_pitches=self.ability_generator.max_pitches)
             packed.append(bytearray(pack_abilities(snapshot, self._pitch_types())))
         with self._lock:
             for player, snapshot, values in zip(players, snapshots, packed):

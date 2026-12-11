@@ -113,12 +113,14 @@ def main() -> int:
         summary["snapshot_export"] = write_ability_snapshots_csv(
             snapshots(),
             args.output,
+            max_pitches=ability_generator.max_pitches,
         )
 
     if args.audit_output:
         rows = audit_ability_snapshots(
             snapshots(),
             seed=args.seed,
+            max_pitches=ability_generator.max_pitches,
         )
         summary["audit_export"] = write_ability_audit_csv(
             rows,

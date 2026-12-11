@@ -177,6 +177,24 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
                     model = PitchMixModel(settings)
                     self.assertEqual(0, model.weights[hand][pitch_type])
 
+    def test_zero_holding_targets_that_cannot_meet_the_count_shares_still_fit(self):
+        """0%を複数にして、目安と変化球の数の分布が両立しなくても、近い重みで打ち切る（0除算で止まらない）。"""
+        from game_core.abilities import PitchMixModel
+
+        base = self.generator.params["pitch_repertoire"]
+        for zeros in (("curve", "fork", "changeup"), tuple(t for t in base["type_targets"]["holding"]["L"]
+                                                              if t != "slider")):
+            with self.subTest(zeros=zeros):
+                settings = copy.deepcopy(base)
+                for pitch_type in zeros:
+                    settings["type_targets"]["holding"]["L"][pitch_type] = 0
+                weights = PitchMixModel(settings).weights["L"]
+                for pitch_type, weight in weights.items():
+                    if pitch_type in zeros:
+                        self.assertEqual(0, weight)
+                    else:
+                        self.assertGreater(weight, 0)
+
     def test_non_pitcher_has_no_pitcher_only_values(self):
         player = make_player("PLYTESTCF000000000001", grade=2, position="CF")
         snapshot = self.generator.generate(player, self.year, self.seed)
@@ -238,15 +256,16 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
     def test_snapshot_validator_accepts_generated_values(self):
         player = make_player("PLYVALID0000000000001", grade=1, position="P")
         snapshot = self.generator.generate(player, self.year, self.seed)
-        validate_ability_snapshot(snapshot)
+        validate_ability_snapshot(snapshot, max_pitches=self.generator.max_pitches)
 
     def test_snapshot_validator_rejects_more_pitches_than_the_limit(self):
-        """共通の検証も、ストレート＋変化球の上限（6種類）を超える球種を受け入れない。"""
+        """共通の検証も、使っている設定の上限（ストレート＋変化球の上限。今は6種類）を超える球種を受け入れない。"""
         import dataclasses
 
-        from game_core.abilities import PitchAbility, max_pitch_count
+        from game_core.abilities import PitchAbility
 
-        self.assertEqual(6, max_pitch_count())
+        limit = self.generator.max_pitches
+        self.assertEqual(6, limit)
         player = make_player("PLYVALID0000000000002", grade=1, position="P")
         snapshot = self.generator.generate(player, self.year, self.seed)
         types = ["four_seam"] + [t for t in self.generator.params["pitch_repertoire"]["pitch_types"]
@@ -257,9 +276,32 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             pitches = tuple(PitchAbility(t, 40, 40, u) for t, u in zip(types[:count], usages))
             return dataclasses.replace(snapshot, pitch_repertoire=pitches)
 
-        validate_ability_snapshot(with_pitches(6))
+        validate_ability_snapshot(with_pitches(6), max_pitches=limit)
         with self.assertRaisesRegex(ValueError, "invalid pitch count 7"):
-            validate_ability_snapshot(with_pitches(7))
+            validate_ability_snapshot(with_pitches(7), max_pitches=limit)
+
+    def test_a_larger_breaking_limit_in_another_config_dir_is_used_for_validation_and_export(self):
+        """別の設定で変化球の上限を6にすると、生成・検証・CSV・監査がどれもその上限（7種類）を使う。"""
+        with tempfile.TemporaryDirectory() as td:
+            temp_config = Path(td) / "abilities"
+            shutil.copytree(CONFIG_DIR, temp_config)
+            path = temp_config / "player_generation_v1.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            counts = payload["pitch_repertoire"]["breaking_count"]
+            counts["max"] = 6
+            counts["entry_shares"] = {"R": {"6": 1.0}, "L": {"6": 1.0}}
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            generator = PlayerAbilityGenerator(temp_config)
+            self.assertEqual(7, generator.max_pitches)
+            snapshots = [generator.generate(make_player(f"PLYWIDE00000000000{i:03d}", grade=1, position="P"),
+                                            self.year, self.seed) for i in range(3)]
+            self.assertTrue(all(len(s.pitch_repertoire) == 7 for s in snapshots))
+            summary = write_ability_snapshots_csv(snapshots, Path(td) / "abilities.csv",
+                                                  max_pitches=generator.max_pitches)
+            self.assertEqual(3, summary["snapshot_count"])
+            rows = audit_ability_snapshots(snapshots, seed=self.seed, max_pitches=generator.max_pitches)
+            count = next(r for r in rows if r.dimension == "overall" and r.metric == "pitch_count")
+            self.assertEqual((7, 7), (count.maximum, count.upper_bound))
 
     def test_structured_abilities_are_not_scalar_lookup(self):
         player = make_player("PLYSTRUCT000000000001", grade=2, position="P")
@@ -281,7 +323,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "abilities.csv"
-            summary = write_ability_snapshots_csv(snapshots, path)
+            summary = write_ability_snapshots_csv(snapshots, path, max_pitches=self.generator.max_pitches)
             with path.open(encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.DictReader(f))
         self.assertEqual(3, summary["snapshot_count"])
@@ -338,7 +380,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             )
             for index in range(30)
         ]
-        rows = audit_ability_snapshots(snapshots, seed=self.seed)
+        rows = audit_ability_snapshots(snapshots, seed=self.seed, max_pitches=self.generator.max_pitches)
         contact = next(
             row
             for row in rows
