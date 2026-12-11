@@ -27,7 +27,7 @@ class AbilityEditor:
         self.teams = TeamStrengthGenerator(root / 'abilities')
         generation = json.loads((root / 'abilities/player_generation_v1.json').read_text(encoding='utf-8'))
         # 持ち球はストレートと、変化球を在学中に覚える上限まで
-        self.max_pitches = pitch_mix_model(generation['pitch_repertoire']).max_breaking + 1
+        self.max_pitches = pitch_mix_model(generation['pitch_repertoire']).max_pitches
 
     def player(self, snapshot, changes, pitch_types):
         if not isinstance(changes, dict) or set(changes) - set(SCALARS) - {
@@ -73,7 +73,7 @@ class AbilityEditor:
                     raise ValueError('球種の使用割合は合計100にしてください')
                 out[name] = tuple(pitches)
         result = replace(snapshot, **out)
-        validate_ability_snapshot(result)
+        validate_ability_snapshot(result, max_pitches=self.max_pitches)
         return result
 
     def overall(self, snapshots):

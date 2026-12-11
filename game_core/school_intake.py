@@ -394,6 +394,7 @@ class SchoolAwarePlayerAbilityGenerator:
         self.base_generator = PlayerAbilityGenerator(self.config_dir)
         self.intake_model = SchoolIntakeModel(self.config_dir)
         self.params = self.intake_model.params
+        self.max_pitches = self.base_generator.max_pitches
         self.growth_group_of = {
             name: group for group, names in load_ability_growth_groups(self.config_dir).items()
             for name in names
@@ -762,7 +763,7 @@ class SchoolAwarePlayerAbilityGenerator:
             pitcher_type=talent.pitcher_type,
             intake_deferred=tuple(sorted(deferred.items())),
         )
-        validate_ability_snapshot(snapshot)
+        validate_ability_snapshot(snapshot, max_pitches=self.max_pitches)
         return snapshot
 
     def generate(
