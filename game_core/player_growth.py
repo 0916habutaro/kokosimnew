@@ -14,11 +14,13 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import random
 
 from .ability_config import load_ability_growth_groups
-from .abilities import BATTER_ABILITIES, CATCHER_ABILITIES, FIELD_POSITIONS, PITCHER_ABILITIES
+from .abilities import (BATTER_ABILITIES, CATCHER_ABILITIES, FASTBALL, FIELD_POSITIONS, PITCHER_ABILITIES,
+                        pitch_mix_model)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,7 @@ SCALARS = BATTER_ABILITIES + CATCHER_ABILITIES + PITCHER_ABILITIES
 APTITUDE_OFFSET = len(SCALARS)
 PITCH_OFFSET = APTITUDE_OFFSET + len(FIELD_POSITIONS)
 POTENTIAL_SCALE = 80  # 潜在能力は ×80 して1バイトで持つ
+PITCH_FIELDS = 4  # 球種1つ = (球種の番号, 質, 制球, 投げる割合)
 
 
 class PlayerGrowth:
@@ -66,6 +69,16 @@ class PlayerGrowth:
         self.batter_indexes = range(len(BATTER_ABILITIES))
         self.catcher_indexes = range(len(BATTER_ABILITIES), len(BATTER_ABILITIES) + len(CATCHER_ABILITIES))
         self.pitcher_indexes = range(len(BATTER_ABILITIES) + len(CATCHER_ABILITIES), len(SCALARS))
+        generation = json.loads((Path(root) / "config" / "abilities" / "player_generation_v1.json")
+                                .read_text(encoding="utf-8"))
+        self.pitch_mix = pitch_mix_model(generation["pitch_repertoire"])
+        learning = self.config["pitch_learning"]
+        self.learning_chance = {int(k): float(v) for k, v in learning["monthly_chance"].items()}
+        self.learning_months = {int(k): float(v) for k, v in learning["months"].items()}
+        self.learning_quality = (float(learning["quality_pivot"]), float(learning["per_quality_point"]))
+        self.learning_max_chance = float(learning["max_chance"])
+        self.new_pitch = {key: float(value) for key, value in learning["new_pitch"].items()
+                          if key != "description_ja"}
 
     def _practice_shares(self, months, grade_weights) -> dict[tuple[int, int, int], float]:
         """型・学年・月から、能力の種類ごとの3年間の伸びに占める割合を返す。"""
@@ -190,6 +203,48 @@ class PlayerGrowth:
                     games_gain = pitcher_games * total / self.game_reference_total
                     self._add(values, offset + field, (practice_gain + games_gain) * head, rng, cap)
 
+    def learn_pitch(self, values: bytearray, *, throws: str, month: int, rng: random.Random) -> str | None:
+        """投手が ``month`` の月に新しい変化球を覚えるか（``pitch_learning``）。覚えたらその球種を返す。
+
+        投手ならいつも乱数を1つ引き、覚えたときだけ球種・質・制球の分を引く。覚える確率は
+        今の変化球の数ごとの月の確率 × 月の重み × 一番良い変化球の質による倍率。覚えた球種は
+        質・制球が今の変化球の平均より低い値から始まり、ほかの球種と同じく毎月伸びる。
+        ストレートの割合は少し下げ、変化球の割合を質の高い順に分け直す。"""
+        pitches = [values[i:i + PITCH_FIELDS] for i in range(PITCH_OFFSET, len(values), PITCH_FIELDS)]
+        if not pitches:
+            return None
+        types = self.pitch_mix.types
+        breaking = [p for p in pitches if types[p[0]] != FASTBALL]
+        roll = rng.random()
+        count = len(breaking)
+        if not breaking or count >= self.pitch_mix.max_breaking:
+            return None
+        best = max(p[1] for p in breaking)
+        pivot, per_point = self.learning_quality
+        chance = min(self.learning_max_chance, self.learning_chance.get(count, 0.0)
+                     * self.learning_months.get(month, 0.0) * math.exp(per_point * (best - pivot)))
+        if roll >= chance:
+            return None
+        pitch_type = self.pitch_mix.pick(throws, {types[p[0]] for p in breaking}, rng.random())
+        if pitch_type is None:
+            return None
+        rule = self.new_pitch
+        fresh = []
+        for field in (1, 2):
+            mean = sum(p[field] for p in breaking) / count
+            value = min(mean, mean * rule["ratio"] + rng.gauss(0.0, rule["stddev"]))
+            fresh.append(min(int(self._head[0]), max(int(rule["min"]), int(round(value)))))
+        values.extend((types.index(pitch_type), fresh[0], fresh[1], 0))
+        pitches = [values[i:i + PITCH_FIELDS] for i in range(PITCH_OFFSET, len(values), PITCH_FIELDS)]
+        fastball = next((p[3] for p in pitches if types[p[0]] == FASTBALL), None)
+        if fastball is None:
+            return pitch_type
+        fastball = self.pitch_mix.after_learning(fastball, breaking=count + 1)
+        usages = self.pitch_mix.usages([(types[p[0]], p[1]) for p in pitches], fastball)
+        for index, usage in enumerate(usages):
+            values[PITCH_OFFSET + index * PITCH_FIELDS + 3] = usage
+        return pitch_type
+
     def _return_deferred(self, values: bytearray, deferred: bytearray, *,
                          grade: int, month: int) -> dict[int, int]:
         """保留した元の点数から、その月に戻す点数と翌月以降に残す点数を求める。"""
@@ -218,10 +273,10 @@ class PlayerGrowth:
     def bootstrap(
         self, values: bytearray, *, position: str, entry_year: int, first_year: int,
         type_index: int, potential: int, velocity_potential: int, rng: random.Random,
-        deferred: bytearray | None = None,
+        deferred: bytearray | None = None, throws: str = "R",
     ) -> None:
-        """新規開始時の上級生：入学（1年の4月）から開始の前の月（3月）までの成長を
-        進める。公式戦の出場は1か月あたり ``bootstrap.games_per_month`` とみる。"""
+        """新規開始時の上級生：入学（1年の4月）から開始の前の月（3月）までの成長と、
+        投手が覚える変化球を進める。公式戦の出場は1か月あたり ``bootstrap.games_per_month`` とみる。"""
         games = self.config["bootstrap"]["games_per_month"]
         for year in range(entry_year, first_year):
             grade = year - entry_year + 1
@@ -231,3 +286,5 @@ class PlayerGrowth:
                     potential=potential, velocity_potential=velocity_potential,
                     games=int(games[str(month)]), month=month, rng=rng, deferred=deferred,
                 )
+                if position == "P":
+                    self.learn_pitch(values, throws=throws, month=month, rng=rng)

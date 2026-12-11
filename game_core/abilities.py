@@ -284,6 +284,13 @@ class PitchMixModel:
         rule = self.fastball_rule
         return self._clamp_fastball(fastball - rule["per_quality_point"] * quality_change, breaking)
 
+    def after_learning(self, fastball: int, *, breaking: int) -> int:
+        """変化球を覚えたあと：今の割合から ``per_extra_breaking`` だけ下げる。入学時の範囲には収めず
+        （編集した値などから急に変わらないように）、1以上で、変化球（``breaking`` 個）にそれぞれ
+        1以上を残せる範囲にする。上がることはない。"""
+        lowered = int(round(fastball - self.fastball_rule["per_extra_breaking"]))
+        return max(1, min(fastball, lowered, 100 - breaking))
+
     def usages(self, pitches: Sequence[tuple[str, int]], fastball: int) -> list[int]:
         """(球種, 質) の並びに対する投げる割合（合計100）。ストレートは ``fastball``、変化球は質の高い順に
         ``breaking_ratio`` ずつ小さい重みで分ける（同じ質なら並びの先）。"""

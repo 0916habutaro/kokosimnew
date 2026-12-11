@@ -336,7 +336,7 @@ def new_player_state(generator, growth: PlayerGrowth, pitch_types: list[str], *,
         growth.bootstrap(
             values, position=player.primary_position, entry_year=player.entry_year,
             first_year=first_year, type_index=growth_type, potential=potential,
-            velocity_potential=velocity_potential, deferred=deferred, rng=rng,
+            velocity_potential=velocity_potential, deferred=deferred, rng=rng, throws=player.throws,
         )
     return PlayerState(
         values, growth_type, potential, velocity_potential=velocity_potential,
@@ -1085,6 +1085,8 @@ class RosterBook:
                         practice_multiplier=practice_multiplier,
                         deferred=state.deferred,
                     )
+                    if player.primary_position == "P":
+                        self.growth.learn_pitch(state.values, throws=player.throws, month=month.month, rng=rng)
                     state.games = 0
                     if month.month == 3:
                         state.season_games = 0

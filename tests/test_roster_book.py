@@ -171,6 +171,40 @@ class RosterBookTests(unittest.TestCase):
                 (loaded.state(player).growth_type, loaded.state(player).potential),
             )
 
+    def test_learned_pitches_are_saved_and_shown_on_the_player_page(self):
+        """在学中に覚えた変化球は、保存・読み込みと、選手の画面の能力・年度末の記録に残る。"""
+        from game_core.roster_book import decode_closed_record
+        from phase2_engine.screen.player_views import ability_values, snapshot_values
+
+        book = _book()
+        pitchers = [p for school in TEAMS for p in book.roster(2026, school).players
+                    if p.primary_position == "P"]
+        before = {p.player_id: book.ability(p).pitch_repertoire for p in pitchers}
+        # どの投手も毎月必ず覚えるようにする（覚え方の確率は test_player_growth で確かめる）
+        book.growth.learning_chance = dict.fromkeys(range(1, 6), 1.0)
+        book.growth.learning_max_chance = 1.0
+        book.grow(date(2026, 12, 31))
+        learned = [p for p in pitchers if len(book.ability(p).pitch_repertoire) > len(before[p.player_id])]
+        self.assertTrue(learned)
+        for player in learned:
+            old, new = before[player.player_id], book.ability(player).pitch_repertoire
+            self.assertEqual([q.pitch_type for q in old], [q.pitch_type for q in new[:len(old)]])
+            self.assertEqual(100, sum(q.usage for q in new))
+        loaded = self._loaded(book)
+        for player in pitchers:
+            self.assertEqual(book.ability(player), loaded.ability(player))
+        player = learned[0]
+        shown = snapshot_values(loaded.ability(player))["pitches"]
+        self.assertEqual(len(before[player.player_id]) + 1, len(shown))
+        self.assertEqual(loaded.ability(player).pitch_repertoire[-1].pitch_type, shown[-1]["pitch_type"])
+        for month in (1, 2, 3):
+            loaded.grow(date(2027, month, 28))
+        row = next(r for r in decode_closed_record(loaded.closed_record(2026, player.school_id))
+                   if r["player_id"] == player.player_id)
+        values = ability_values(row["abilities"], loaded.pitch_types())["pitches"]
+        self.assertEqual([q.pitch_type for q in loaded.ability(player).pitch_repertoire],
+                         [q["pitch_type"] for q in values])
+
     def test_closed_record_keeps_names_and_year_end_abilities(self):
         from game_core.roster_book import decode_closed_record
 

@@ -99,9 +99,10 @@ primary_position=P の選手だけ:
 
 ## 球種
 
-投手はストレート（four_seam、必須）と変化球1〜5つ。詳細は `game_definition.md` §3.1 の「球種」。
+投手はストレート（four_seam、必須）と変化球1〜5つ（在学中に増える）。詳細は `game_definition.md` §3.1 の「球種」。
 
 - 入学時の変化球の数・種類（投げる腕ごとの重み）・投げる割合は `player_generation_v1` の `pitch_repertoire`
+- 在学中に覚える変化球は `player_growth_v1` の `pitch_learning`
 - 各球種にquality / command / usage
 - usage合計=100
 

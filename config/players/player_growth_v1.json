@@ -1,6 +1,6 @@
 {
   "config_id": "player_growth_v1",
-  "revision": 8,
+  "revision": 9,
   "description_ja": "選手の成長（game_definition.md §3.1）。毎月の初めに前の月の分を伸ばす。1か月の伸び = 3年間の伸び（abilities）× 潜在能力 × その月の重み（months）× 成長の型の学年の重み（types）÷ 型ごとの3年間の重みの合計 × 上限に近いほど小さくなる係数（headroom）。公式戦に出ると少し足す（games）。端数は乱数で切り上げ・切り捨て（平均は変わらない）。",
   "abilities": {
     "description_ja": "潜在能力1.0・上限接近の減衰なしでの3年間の伸び。種類の割り当ては ability_growth_groups_v1。球速は従来の km/h の伸びを使う",
@@ -117,6 +117,20 @@
       "1": 0,
       "2": 0,
       "3": 0
+    }
+  },
+  "pitch_learning": {
+    "description_ja": "在学中に変化球を覚える（毎月の初めに前の月の分。新規開始時の2・3年生は開始の前の月まで進める）。1か月に覚える確率 = monthly_chance（今の変化球の数ごと）× months（月の重み）× exp(per_quality_point ×（一番良い変化球の質 − quality_pivot））を max_chance までにする。覚える球種は、まだ持っていない変化球から player_generation_v1 の pitch_repertoire の重み（投げる腕ごと）の比で選ぶ。覚えた球種の質・制球は、今の変化球の平均 × new_pitch.ratio ＋ 乱数（標準偏差 new_pitch.stddev）で、今の変化球の平均以下・new_pitch.min 以上。ストレートの割合は pitch_repertoire.usage.fastball.per_extra_breaking だけ下げる。値は、入学時（1年の4月）の変化球の数（1つ35%・2つ35%・3つ20%・4つ以上10%）が3年の夏に1つ15〜25%・2つ30〜40%・3つ25〜35%・4つ以上10〜20%になるよう合わせた【推定】。数字の資料は見つからなかった（同じ投手が大会ごとに持ち球を増やした例はある）。冬の練習の時期（11〜2月）を多め、夏の大会の7月を少なめにした【推定】",
+    "monthly_chance": {"1": 0.0225, "2": 0.02, "3": 0.01, "4": 0.0075},
+    "months": {"4": 1.0, "5": 0.8, "6": 0.8, "7": 0.5, "8": 1.2, "9": 1.0, "10": 1.0, "11": 1.3, "12": 1.6, "1": 1.6, "2": 1.6, "3": 1.2},
+    "quality_pivot": 50,
+    "per_quality_point": 0.02,
+    "max_chance": 0.2,
+    "new_pitch": {
+      "description_ja": "覚えたばかりの球種の質・制球",
+      "ratio": 0.8,
+      "stddev": 4,
+      "min": 5
     }
   },
   "rng_namespaces": {
