@@ -2771,6 +2771,7 @@ class GameScreenData:
                           for key in FIELD_POSITIONS],
             "pitches": [pitch.to_dict() for pitch in snapshot.pitch_repertoire],
             "pitch_types": [{"key": key, "label": PITCH_LABELS.get(key, key)} for key in rosters.pitch_types()],
+            "max_pitches": self.service._ability_editor().max_pitches,
             "trait": snapshot.platoon_trait,
             "trait_options": [{"key": key, "label": trait_label(key, player.primary_position) or "なし"}
                               for key in ("", "vs_left_good", "vs_left_bad")],

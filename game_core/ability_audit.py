@@ -62,7 +62,7 @@ def _metric_bounds(metric: str) -> tuple[int, int]:
     if metric == "velocity_kmh":
         return 100, 165
     if metric == "pitch_count":
-        return 2, 4
+        return 2, 6
     if metric == "primary_position_aptitude":
         return 60, 100
     return 1, 100

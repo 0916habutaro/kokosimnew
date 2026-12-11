@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 
-from .abilities import PLATOON_TRAITS, PitchAbility, validate_ability_snapshot
+from .abilities import PLATOON_TRAITS, PitchAbility, pitch_mix_model, validate_ability_snapshot
 from .roster_book import SCALARS
 from .team_strength import TeamStrengthGenerator
 
@@ -25,6 +25,9 @@ class AbilityEditor:
         self.config = json.loads((root / 'school_edits/ability_edits_v1.json').read_text(encoding='utf-8'))
         self.screen = json.loads((root / 'screen/screen_v1.json').read_text(encoding='utf-8'))
         self.teams = TeamStrengthGenerator(root / 'abilities')
+        generation = json.loads((root / 'abilities/player_generation_v1.json').read_text(encoding='utf-8'))
+        # 持ち球はストレートと、変化球を在学中に覚える上限まで
+        self.max_pitches = pitch_mix_model(generation['pitch_repertoire']).max_breaking + 1
 
     def player(self, snapshot, changes, pitch_types):
         if not isinstance(changes, dict) or set(changes) - set(SCALARS) - {
@@ -50,8 +53,8 @@ class AbilityEditor:
                                           100, k, integer=True) for k, v in value.items()})
                 out[name] = tuple(current.items())
             else:
-                if not isinstance(value, list) or not 2 <= len(value) <= 4:
-                    raise ValueError('球種は2〜4種類で指定してください')
+                if not isinstance(value, list) or not 2 <= len(value) <= self.max_pitches:
+                    raise ValueError(f'球種は2〜{self.max_pitches}種類で指定してください')
                 pitches = []
                 for row in value:
                     if not isinstance(row, dict) or set(row) != {'pitch_type', 'quality', 'command', 'usage'}:

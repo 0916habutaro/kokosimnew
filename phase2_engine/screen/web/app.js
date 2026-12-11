@@ -2498,7 +2498,7 @@ async function editPlayer(p) {
     <fieldset><legend>能力</legend><div class="ability-edit-grid">${e.fields.map((f) => numeric(f, "pe")).join("")}</div></fieldset>
     <fieldset><legend>左右の得意・不得意</legend><label>特性<select id="pe-trait">${e.trait_options.map((o) => `<option value="${esc(o.key)}" ${(e.trait || "") === o.key ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></label></fieldset>
     <fieldset><legend>守備適性</legend><div class="ability-edit-grid">${e.aptitudes.map((f) => numeric(f, "pa")).join("")}</div></fieldset>
-    ${e.pitches.length ? `<fieldset><legend>球種</legend><p>2〜4種類・ストレート必須・重複なし・割合の合計100にしてください。</p>
+    ${e.pitches.length ? `<fieldset><legend>球種</legend><p>2〜${e.max_pitches}種類・ストレート必須・重複なし・割合の合計100にしてください。</p>
       <table class="list pitch-edit"><thead><tr><th>球種</th><th>質</th><th>制球</th><th>割合</th><th></th></tr></thead><tbody id="pe-pitches">${e.pitches.map((p) => pitchRow(p)).join("")}</tbody></table>
       <button class="btn small" id="pe-add" type="button">球種を追加</button></fieldset>` : ""}
     ${e.history.length ? `<p>前回の編集：${esc(e.history[e.history.length - 1].date)}</p>` : ""}`;
@@ -2509,7 +2509,7 @@ async function editPlayer(p) {
         if (event.target.classList.contains("pe-remove")) event.target.closest("tr").remove();
       });
       $("pe-add").addEventListener("click", () => {
-        if ($("pe-pitches").rows.length >= 4) return;
+        if ($("pe-pitches").rows.length >= e.max_pitches) return;
         $("pe-pitches").insertAdjacentHTML("beforeend", pitchRow());
       });
     },

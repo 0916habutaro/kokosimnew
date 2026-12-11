@@ -13,9 +13,11 @@ from .abilities import (
     BATTER_ABILITIES,
     CATCHER_ABILITIES,
     PITCHER_ABILITIES,
+    FASTBALL,
     PitchAbility,
     PlayerAbilityGenerator,
     PlayerAbilitySnapshot,
+    pitch_mix_model,
     validate_ability_snapshot,
 )
 from .ability_config import ConfigDocument, load_ability_growth_groups, load_and_validate_ability_configs
@@ -722,14 +724,24 @@ class SchoolAwarePlayerAbilityGenerator:
             for pitch_type in generation["pitch_repertoire"]["pitch_types"]
         }
         if player.primary_position == "P":
+            # 質が変わった分だけストレートの割合をずらし、一番使う変化球を質の高い球種に決め直す
+            model = pitch_mix_model(generation["pitch_repertoire"])
+            pitches = [(pitch.pitch_type, pitch_values[pitch.pitch_type][0]) for pitch in base.pitch_repertoire]
+            breaking = [pitch for pitch in base.pitch_repertoire if pitch.pitch_type != FASTBALL]
+            fastball = model.shift_fastball(
+                next(p.usage for p in base.pitch_repertoire if p.pitch_type == FASTBALL),
+                quality_change=(max(pitch_values[p.pitch_type][0] for p in breaking)
+                                - max(p.quality for p in breaking)),
+                breaking=len(breaking),
+            )
             payload["pitch_repertoire"] = tuple(
                 PitchAbility(
                     pitch_type=pitch.pitch_type,
                     quality=pitch_values[pitch.pitch_type][0],
                     command=pitch_values[pitch.pitch_type][1],
-                    usage=pitch.usage,
+                    usage=usage,
                 )
-                for pitch in base.pitch_repertoire
+                for pitch, usage in zip(base.pitch_repertoire, model.usages(pitches, fastball))
             )
 
         payload["platoon_trait"] = self.platoon_trait(player, rng)

@@ -29,6 +29,7 @@ def make_player(
     grade: int,
     position: str,
     roster_no: int = 1,
+    throws: str = "R",
 ) -> Player:
     return Player(
         player_id=player_id,
@@ -51,7 +52,7 @@ def make_player(
             else "outfielder"
         ),
         bats="R",
-        throws="R",
+        throws=throws,
         roster_status="active_core",
         generation_seed=2026100701,
     )
@@ -94,7 +95,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         self.assertGreaterEqual(snapshot.velocity_kmh, 100)
         self.assertLessEqual(snapshot.velocity_kmh, 165)
         self.assertGreaterEqual(len(snapshot.pitch_repertoire), 2)
-        self.assertLessEqual(len(snapshot.pitch_repertoire), 4)
+        self.assertLessEqual(len(snapshot.pitch_repertoire), 6)
         self.assertIn(
             "four_seam",
             {pitch.pitch_type for pitch in snapshot.pitch_repertoire},
@@ -103,6 +104,65 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             100,
             sum(pitch.usage for pitch in snapshot.pitch_repertoire),
         )
+
+    def test_entry_repertoire_follows_hand_and_fastball_targets(self):
+        """入学時：ストレートが中心で、変化球は質の高い球種を一番使う。左投げはフォーク・ツーシームが少なく
+        チェンジアップが多い（3年の夏の目安に向かって在学中に増える）。"""
+        holding = {"R": {}, "L": {}}
+        fastball = []
+        pitchers = {"R": 0, "L": 0}
+        for hand in ("R", "L"):
+            for index in range(1500):
+                player = make_player(f"PLYTESTP{hand}{index:012d}", grade=1, position="P", throws=hand)
+                pitches = self.generator.generate(player, self.year, self.seed).pitch_repertoire
+                self.assertEqual("four_seam", pitches[0].pitch_type)
+                breaking = pitches[1:]
+                self.assertTrue(1 <= len(breaking) <= 5)
+                main = max(breaking, key=lambda p: p.usage)
+                self.assertEqual(max(p.quality for p in breaking), main.quality)
+                fastball.append(pitches[0].usage)
+                pitchers[hand] += 1
+                for pitch in breaking:
+                    holding[hand][pitch.pitch_type] = holding[hand].get(pitch.pitch_type, 0) + 1
+        share = {hand: {t: n / pitchers[hand] for t, n in counts.items()} for hand, counts in holding.items()}
+        self.assertGreater(share["R"]["fork"], share["L"]["fork"] + 0.1)
+        self.assertGreater(share["L"]["changeup"], share["R"]["changeup"] + 0.1)
+        self.assertLess(share["L"].get("two_seam", 0), 0.03)
+        self.assertGreater(share["R"]["slider"], 0.7)
+        mean = sum(fastball) / len(fastball)
+        self.assertTrue(54 <= mean <= 64, mean)
+        self.assertLess(sum(f < 40 for f in fastball) / len(fastball), 0.05)
+
+    def test_selection_weights_reproduce_the_holding_targets(self):
+        from game_core.abilities import _subset_inclusion, pitch_mix_model
+
+        settings = self.generator.params["pitch_repertoire"]
+        model = pitch_mix_model(settings)
+        for hand in ("R", "L"):
+            targets = settings["type_targets"]
+            shares = {int(k): v for k, v in targets["third_summer_count_shares"][hand].items()}
+            inclusion = _subset_inclusion([model.weights[hand][t] for t in model.breaking], shares)
+            for pitch_type, value in zip(model.breaking, inclusion):
+                self.assertAlmostEqual(targets["holding"][hand][pitch_type], value, delta=0.05)
+
+    def test_a_zero_holding_target_is_never_chosen(self):
+        """保有率の目安が0%の球種は、重みの当てはめにも抽選にも入れない（左投げのツーシームの目安は0〜2%）。"""
+        import random
+
+        from game_core.abilities import PitchMixModel
+
+        settings = copy.deepcopy(self.generator.params["pitch_repertoire"])
+        settings["type_targets"]["holding"]["L"]["two_seam"] = 0
+        model = PitchMixModel(settings)
+        self.assertEqual(0, model.weights["L"]["two_seam"])
+        self.assertGreater(model.weights["R"]["two_seam"], 0)
+        rng = random.Random(5)
+        for _ in range(300):
+            rolls = {t: rng.random() for t in model.breaking}
+            self.assertNotIn("two_seam", model.order("L", rolls))
+            self.assertNotEqual("two_seam", model.pick("L", {"slider"}, rng.random()))
+        held = set(model.breaking) - {"two_seam"}
+        self.assertIsNone(model.pick("L", held, 0.5))
 
     def test_non_pitcher_has_no_pitcher_only_values(self):
         player = make_player("PLYTESTCF000000000001", grade=2, position="CF")
