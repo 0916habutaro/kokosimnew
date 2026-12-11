@@ -327,7 +327,9 @@ class PlayerAbilityGenerator:
         self.scale = self.configs["ability_scale_v1"]
         self.generation = self.configs["player_generation_v1"]
         self.params = self.generation.payload
-        self.max_pitches = pitch_mix_model(self.params["pitch_repertoire"]).max_pitches
+        # 球種の選び方・上限。名簿の生成・検証・在学中に覚える球種で同じものを使う
+        self.pitch_mix = pitch_mix_model(self.params["pitch_repertoire"])
+        self.max_pitches = self.pitch_mix.max_pitches
 
     @staticmethod
     def _config_fields(

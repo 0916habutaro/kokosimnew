@@ -20,7 +20,7 @@ import random
 
 from .ability_config import load_ability_growth_groups
 from .abilities import (BATTER_ABILITIES, CATCHER_ABILITIES, FASTBALL, FIELD_POSITIONS, PITCHER_ABILITIES,
-                        pitch_mix_model)
+                        PitchMixModel)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,9 +69,6 @@ class PlayerGrowth:
         self.batter_indexes = range(len(BATTER_ABILITIES))
         self.catcher_indexes = range(len(BATTER_ABILITIES), len(BATTER_ABILITIES) + len(CATCHER_ABILITIES))
         self.pitcher_indexes = range(len(BATTER_ABILITIES) + len(CATCHER_ABILITIES), len(SCALARS))
-        generation = json.loads((Path(root) / "config" / "abilities" / "player_generation_v1.json")
-                                .read_text(encoding="utf-8"))
-        self.pitch_mix = pitch_mix_model(generation["pitch_repertoire"])
         learning = self.config["pitch_learning"]
         self.learning_chance = {int(k): float(v) for k, v in learning["monthly_chance"].items()}
         self.learning_months = {int(k): float(v) for k, v in learning["months"].items()}
@@ -203,23 +200,24 @@ class PlayerGrowth:
                     games_gain = pitcher_games * total / self.game_reference_total
                     self._add(values, offset + field, (practice_gain + games_gain) * head, rng, cap)
 
-    def learn_pitch(self, values: bytearray, *, throws: str, month: int, rng: random.Random,
-                    healthy_share: float = 1.0) -> str | None:
+    def learn_pitch(self, values: bytearray, *, pitch_mix: PitchMixModel, throws: str, month: int,
+                    rng: random.Random, healthy_share: float = 1.0) -> str | None:
         """投手が ``month`` の月に新しい変化球を覚えるか（``pitch_learning``）。覚えたらその球種を返す。
 
         投手ならいつも乱数を1つ引き、覚えたときだけ球種・質・制球の分を引く。覚える確率は
         今の変化球の数ごとの月の確率 × 月の重み × 一番良い変化球の質による倍率 × その月に怪我で
         休まなかった日の割合 ``healthy_share``（ほかの能力の伸びと同じ。丸1か月休んだら覚えない）。覚えた球種は
         質・制球が今の変化球の平均より低い値から始まり、ほかの球種と同じく毎月伸びる。
-        ストレートの割合は少し下げ、変化球の割合を質の高い順に分け直す。"""
+        ストレートの割合は少し下げ、変化球の割合を質の高い順に分け直す。``pitch_mix`` は名簿の生成・検証と
+        同じ設定の球種の選び方（``PlayerAbilityGenerator.pitch_mix``。変化球の上限もこれに従う）。"""
         pitches = [values[i:i + PITCH_FIELDS] for i in range(PITCH_OFFSET, len(values), PITCH_FIELDS)]
         if not pitches:
             return None
-        types = self.pitch_mix.types
+        types = pitch_mix.types
         breaking = [p for p in pitches if types[p[0]] != FASTBALL]
         roll = rng.random()
         count = len(breaking)
-        if not breaking or count >= self.pitch_mix.max_breaking:
+        if not breaking or count >= pitch_mix.max_breaking:
             return None
         best = max(p[1] for p in breaking)
         pivot, per_point = self.learning_quality
@@ -227,7 +225,7 @@ class PlayerGrowth:
                      * self.learning_months.get(month, 0.0) * math.exp(per_point * (best - pivot))) * healthy_share
         if roll >= chance:
             return None
-        pitch_type = self.pitch_mix.pick(throws, {types[p[0]] for p in breaking}, rng.random())
+        pitch_type = pitch_mix.pick(throws, {types[p[0]] for p in breaking}, rng.random())
         if pitch_type is None:
             return None
         rule = self.new_pitch
@@ -241,8 +239,8 @@ class PlayerGrowth:
         fastball = next((p[3] for p in pitches if types[p[0]] == FASTBALL), None)
         if fastball is None:
             return pitch_type
-        fastball = self.pitch_mix.after_learning(fastball, breaking=count + 1)
-        usages = self.pitch_mix.usages([(types[p[0]], p[1]) for p in pitches], fastball)
+        fastball = pitch_mix.after_learning(fastball, breaking=count + 1)
+        usages = pitch_mix.usages([(types[p[0]], p[1]) for p in pitches], fastball)
         for index, usage in enumerate(usages):
             values[PITCH_OFFSET + index * PITCH_FIELDS + 3] = usage
         return pitch_type
@@ -275,10 +273,13 @@ class PlayerGrowth:
     def bootstrap(
         self, values: bytearray, *, position: str, entry_year: int, first_year: int,
         type_index: int, potential: int, velocity_potential: int, rng: random.Random,
-        deferred: bytearray | None = None, throws: str = "R",
+        deferred: bytearray | None = None, throws: str = "R", pitch_mix: PitchMixModel | None = None,
     ) -> None:
         """新規開始時の上級生：入学（1年の4月）から開始の前の月（3月）までの成長と、
-        投手が覚える変化球を進める。公式戦の出場は1か月あたり ``bootstrap.games_per_month`` とみる。"""
+        投手が覚える変化球を進める（投手には ``pitch_mix`` が要る。``learn_pitch``）。公式戦の出場は1か月あたり
+        ``bootstrap.games_per_month`` とみる。"""
+        if position == "P" and pitch_mix is None:
+            raise ValueError("投手の bootstrap には pitch_mix（名簿の生成と同じ設定）が要る")
         games = self.config["bootstrap"]["games_per_month"]
         for year in range(entry_year, first_year):
             grade = year - entry_year + 1
@@ -289,4 +290,4 @@ class PlayerGrowth:
                     games=int(games[str(month)]), month=month, rng=rng, deferred=deferred,
                 )
                 if position == "P":
-                    self.learn_pitch(values, throws=throws, month=month, rng=rng)
+                    self.learn_pitch(values, pitch_mix=pitch_mix, throws=throws, month=month, rng=rng)
