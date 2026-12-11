@@ -203,11 +203,13 @@ class PlayerGrowth:
                     games_gain = pitcher_games * total / self.game_reference_total
                     self._add(values, offset + field, (practice_gain + games_gain) * head, rng, cap)
 
-    def learn_pitch(self, values: bytearray, *, throws: str, month: int, rng: random.Random) -> str | None:
+    def learn_pitch(self, values: bytearray, *, throws: str, month: int, rng: random.Random,
+                    healthy_share: float = 1.0) -> str | None:
         """投手が ``month`` の月に新しい変化球を覚えるか（``pitch_learning``）。覚えたらその球種を返す。
 
         投手ならいつも乱数を1つ引き、覚えたときだけ球種・質・制球の分を引く。覚える確率は
-        今の変化球の数ごとの月の確率 × 月の重み × 一番良い変化球の質による倍率。覚えた球種は
+        今の変化球の数ごとの月の確率 × 月の重み × 一番良い変化球の質による倍率 × その月に怪我で
+        休まなかった日の割合 ``healthy_share``（ほかの能力の伸びと同じ。丸1か月休んだら覚えない）。覚えた球種は
         質・制球が今の変化球の平均より低い値から始まり、ほかの球種と同じく毎月伸びる。
         ストレートの割合は少し下げ、変化球の割合を質の高い順に分け直す。"""
         pitches = [values[i:i + PITCH_FIELDS] for i in range(PITCH_OFFSET, len(values), PITCH_FIELDS)]
@@ -222,7 +224,7 @@ class PlayerGrowth:
         best = max(p[1] for p in breaking)
         pivot, per_point = self.learning_quality
         chance = min(self.learning_max_chance, self.learning_chance.get(count, 0.0)
-                     * self.learning_months.get(month, 0.0) * math.exp(per_point * (best - pivot)))
+                     * self.learning_months.get(month, 0.0) * math.exp(per_point * (best - pivot))) * healthy_share
         if roll >= chance:
             return None
         pitch_type = self.pitch_mix.pick(throws, {types[p[0]] for p in breaking}, rng.random())

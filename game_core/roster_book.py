@@ -1086,7 +1086,8 @@ class RosterBook:
                         deferred=state.deferred,
                     )
                     if player.primary_position == "P":
-                        self.growth.learn_pitch(state.values, throws=player.throws, month=month.month, rng=rng)
+                        self.growth.learn_pitch(state.values, throws=player.throws, month=month.month, rng=rng,
+                                                healthy_share=healthy / days)
                     state.games = 0
                     if month.month == 3:
                         state.season_games = 0

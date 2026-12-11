@@ -268,6 +268,24 @@ class PlayerGrowthTests(unittest.TestCase):
         self.assertEqual(95, model.after_learning(99, breaking=5))
         self.assertEqual(1, model.after_learning(1, breaking=5))
 
+    def test_learning_chance_follows_the_healthy_days(self):
+        """怪我で休まなかった日の割合を覚える確率に掛ける（丸1か月休んだら覚えない）。"""
+        model = self.growth.pitch_mix
+
+        def learned(share):
+            count = 0
+            for seed in range(2000):
+                values = _values(50, pitcher=True)[:PITCH_OFFSET]
+                values += bytes((model.types.index("four_seam"), 50, 50, 60, model.types.index("slider"), 60, 50, 40))
+                count += self.growth.learn_pitch(values, throws="R", month=12, rng=random.Random(seed),
+                                                 healthy_share=share) is not None
+            return count
+
+        full, half = learned(1.0), learned(0.5)
+        self.assertEqual(0, learned(0.0))
+        self.assertGreater(full, 30)
+        self.assertAlmostEqual(0.5, half / full, delta=0.15)
+
     def test_learning_stops_at_the_most_breaking_pitches_and_follows_the_hand(self):
         model = self.growth.pitch_mix
         values = _values(50, pitcher=True)[:PITCH_OFFSET]

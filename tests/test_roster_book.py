@@ -205,6 +205,24 @@ class RosterBookTests(unittest.TestCase):
         self.assertEqual([q.pitch_type for q in loaded.ability(player).pitch_repertoire],
                          [q["pitch_type"] for q in values])
 
+    def test_a_pitcher_out_injured_all_month_learns_no_pitch(self):
+        """覚える確率にも、ほかの能力の伸びと同じく怪我で休まなかった日の割合を掛ける。"""
+        from game_core.injuries import Injury
+
+        book = _book()
+        pitchers = [p for school in TEAMS for p in book.roster(2026, school).players
+                    if p.primary_position == "P"]
+        before = {p.player_id: len(book.ability(p).pitch_repertoire) for p in pitchers}
+        book.growth.learning_chance = dict.fromkeys(range(1, 6), 1.0)
+        book.growth.learning_max_chance = 1.0
+        injured, healthy = pitchers[::2], pitchers[1::2]
+        for player in injured:
+            book.state(player).injuries.append(Injury(date(2026, 12, 1), 31, 3))
+        book.grow(date(2026, 12, 31))
+        for player in injured:
+            self.assertEqual(before[player.player_id], len(book.ability(player).pitch_repertoire))
+        self.assertTrue(any(len(book.ability(p).pitch_repertoire) > before[p.player_id] for p in healthy))
+
     def test_closed_record_keeps_names_and_year_end_abilities(self):
         from game_core.roster_book import decode_closed_record
 
