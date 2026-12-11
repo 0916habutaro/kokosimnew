@@ -498,6 +498,86 @@ class PlatoonAndAbilityTableTests(unittest.TestCase):
         self.assertIsNone(HandLookup().abilities(book, 2026, ("FAKE-LEAD",), "FAKE-PART-4"))
         self.assertIsNone(HandLookup().side(book, 2026, ("FAKE-LEAD",), "FAKE-PART-4"))
 
+    def test_union_abilities_are_looked_up_per_school_year(self):
+        from types import SimpleNamespace
+        from game_core.roster_book import SCALARS
+        from phase2_engine.balance_report import HandLookup
+
+        player = SimpleNamespace(player_id="FAKE-A-1", bats="R")
+        speed = {2026: 50, 2027: 70}
+
+        def roster(year, sid):
+            if year not in speed:
+                raise KeyError(year)
+            return SimpleNamespace(players=[player])
+
+        def state(p, year=None):
+            row = [0] * len(SCALARS)
+            row[SCALARS.index("speed")] = speed[now[0]]
+            return SimpleNamespace(values=row)
+
+        now = [2026]
+        book = SimpleNamespace(roster=roster, state=state)
+        lookup = HandLookup()
+        self.assertEqual(50, lookup.abilities(book, 2026, ("FAKE-A",), "FAKE-A-1")[0])
+        # 次の年度は名簿を引き直す（前の年度の値を使い回さない）
+        now[0] = 2027
+        self.assertEqual(70, lookup.abilities(book, 2027, ("FAKE-A",), "FAKE-A-1")[0])
+        self.assertEqual(50, lookup.abilities(book, 2026, ("FAKE-A",), "FAKE-A-1")[0])
+
+    def test_lineup_depth_of_the_first_summer_game_by_rank_and_ownership(self):
+        from phase2_engine.balance_report import LineupDepth
+
+        tally = BalanceTally(lambda cid: KINDS[cid[:3]], {}, RANKINGS,
+                             depth=LineupDepth({"B": 70, "C": 60}))
+        # A：ミート・パワー両方C以上が7人（そのうち両方B以上2人）、弱い打者なし
+        # B：両方C以上1人、片方でもB以上が8人、弱い打者1人
+        values = {}
+        for n in range(1, 10):
+            values[f"FAKE-A-{n}"] = (72, 75, 60) if n <= 2 else (61, 60, 50) if n <= 7 else (58, 56, 40)
+            values[f"FAKE-B-{n}"] = (80, 40, 70) if n <= 4 else (40, 80, 70) if n <= 8 else (65, 72, 60)
+        values["FAKE-B-1"] = values["FAKE-B-2"] = (70, 50, 30)
+        values["FAKE-B-3"] = (50, 54, 70)
+        values["FAKE-B-4"] = (54, 70, 70)
+
+        def game(cid, a, b):
+            detail = match(2026, cid, a, b, 2, 1, 9)
+            for part in detail["team_participation"]:
+                sid = part["school_id"]
+                part["starting_lineup"] = [dict(batting_order=n, player_id=f"{sid}-{n}", defensive_position="LF")
+                                           for n in range(1, 10)]
+            return detail
+
+        def batting_of(school, players, cid):
+            return {pid: values[pid] for pid in players if pid in values}
+
+        groups = {"FAKE-A": ("S", "私立"), "FAKE-B": ("C", "公立")}
+        tally.add_match("LOC1", game("LOC1", "FAKE-A", "FAKE-B"), batting_of=batting_of, group_of=groups.get)
+        # 同じ大会の2試合目は数えない（各校の初戦だけ）
+        values["FAKE-A-9"] = (90, 90, 90)
+        tally.add_match("LOC1", game("LOC1", "FAKE-A", "FAKE-B"), batting_of=batting_of, group_of=groups.get)
+        tally.add_match("KOS1", game("KOS1", "FAKE-A", "FAKE-C"), batting_of=batting_of, group_of=groups.get)
+        depth = tally.summary()[2026]["lineup_depth"]
+        local = depth["local"]
+        self.assertEqual(2, local["all"]["lineups"])
+        sa = local["SA"]["私立"]
+        self.assertEqual(sa, local["SA"]["all"])
+        self.assertEqual((7.0, 1.0, 1.0, 2.0), (sa["both_c_mean"], sa["both_c_7plus_share"],
+                                                 sa["both_c_5plus_share"], sa["both_b_mean"]))
+        self.assertEqual((0.0, 0.0, 1.0), (sa["either_b_all9_share"], sa["either_b_7plus_share"],
+                                           sa["no_weak_share"]))
+        self.assertEqual((51.33, 69.0), (sa["weakest_mean"], sa["strongest_mean"]))
+        c = local["C"]["公立"]
+        self.assertEqual((1, 0.0, 0.0, 1.0, 0.0), (c["both_c_mean"], c["both_c_7plus_share"],
+                                                   c["either_b_all9_share"], c["either_b_7plus_share"],
+                                                   c["no_weak_share"]))
+        # 夏の甲子園は区分のない学校（FAKE-C は名簿がない）を除いて数え、2試合目の値（90）は使わない
+        self.assertEqual(1, depth["koshien"]["all"]["lineups"])
+        self.assertEqual(51.33, depth["koshien"]["all"]["weakest_mean"])
+        self.assertNotIn("D", local)
+        text = format_report("x", tally.summary())
+        self.assertIn("夏の地方大会 私立S・A（1） 両方C以上 7.00人・7人以上 100.0%", text)
+
     def test_ability_table_moves_in_the_intended_direction(self):
         from phase2_engine.balance_report import ability_table
 
