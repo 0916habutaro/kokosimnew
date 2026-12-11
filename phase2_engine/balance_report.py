@@ -12,7 +12,7 @@
 - 個人成績の上位（打率・本塁打・防御率。規定は ``config/stats/player_rankings_v1.json``。
   少ない試合の選手で埋まらないよう、チームの試合数が ``--min-team-games`` 以上の選手だけ）
 - 3年の投手の球速の分布、能力ごとのSの人数（7月1日の名簿。7月1日がなければ最後の日）。
-- 投手の球種（7月1日の名簿、``pitches``）：球種ごとに持っている投手の割合と変化球の数の分布（投げる腕・学年ごと）、
+- 投手の球種（``pitches``。7月1日の名簿だけで、7月1日まで進めていない年度は出さない）：球種ごとに持っている投手の割合と変化球の数の分布（投げる腕・学年ごと）、
   ストレートの割合の分布（平均・下位10%・上位10%・40%未満と70%超の割合）、一番使う変化球が変化球に占める割合
 - 7月1日の県ごとの評判S〜Bの校数と割合、その割合と県の強さの順位相関、ランク別の主力の強さ。
   学年ごとに、主な能力（野手はミート・長打・選球・走力・守備・肩、投手は制球・スタミナ・球威・奪三振）の
@@ -2430,7 +2430,6 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         if last_snapshot is None or last_snapshot < year:
             tally.add_rosters(year, roster_rows(state.rosters, year))
             shape_reports[year] = roster_shapes(state.rosters, year)
-            pitch_reports[year] = pitch_mix(state.rosters, year)
         writers.finish(state, year, state.current_date, power.ranks)
         power_summary = power.summary(getattr(state, "coaches", None))
     report = tally.summary()

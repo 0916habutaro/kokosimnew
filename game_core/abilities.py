@@ -163,7 +163,6 @@ def _subset_inclusion(weights: Sequence[float], count_shares: dict[int, float]) 
     """重みの比で1つずつ選んでいく（選んだものは除く）とき、変化球の数が ``count_shares`` の分布なら、
     それぞれが選ばれている確率。選んだ組み合わせごとの確率を数の小さい順に足していく。"""
     n = len(weights)
-    total = sum(weights)
     reach = {0: 1.0}
     out = [0.0] * n
     largest = max(count_shares)
@@ -177,11 +176,11 @@ def _subset_inclusion(weights: Sequence[float], count_shares: dict[int, float]) 
                     out[i] += share * probability
             if size == largest:
                 continue
-            left = total - sum(weights[i] for i in members)
-            for i in range(n):
-                if not mask >> i & 1:
-                    key = mask | 1 << i
-                    following[key] = following.get(key, 0.0) + probability * weights[i] / left
+            rest = [i for i in range(n) if not mask >> i & 1]
+            left = sum(weights[i] for i in rest)  # 「全体−選んだ分」だと丸めで0になることがある
+            for i in rest:
+                key = mask | 1 << i
+                following[key] = following.get(key, 0.0) + probability * weights[i] / left
         reach = following
     return out
 
@@ -530,6 +529,14 @@ class PlayerAbilityGenerator:
             )
 
 
+@lru_cache(maxsize=1)
+def max_pitch_count() -> int:
+    """持てる球種の数の上限（ストレート＋変化球の上限。``player_generation_v1`` の ``breaking_count.max``）。"""
+    path = Path(__file__).resolve().parents[1] / "config" / "abilities" / "player_generation_v1.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    return int(settings["pitch_repertoire"]["breaking_count"]["max"]) + 1
+
+
 def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
     if snapshot.bats not in ("R", "L", "S") or snapshot.throws not in ("R", "L"):
         raise ValueError(f"{snapshot.player_id}: invalid bats/throws")
@@ -585,7 +592,7 @@ def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
 
     repertoire = snapshot.pitch_repertoire
     if is_pitcher:
-        if len(repertoire) < 2:
+        if not 2 <= len(repertoire) <= max_pitch_count():
             raise ValueError(
                 f"{snapshot.player_id}: invalid pitch count {len(repertoire)}"
             )

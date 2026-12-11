@@ -164,6 +164,19 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         held = set(model.breaking) - {"two_seam"}
         self.assertIsNone(model.pick("L", held, 0.5))
 
+    def test_any_single_zero_holding_target_keeps_the_model_working(self):
+        """どの球種の目安を0%にしても、重みの当てはめが止まらない（残りの重みは選んでいないものを直接足す）。"""
+        from game_core.abilities import PitchMixModel
+
+        base = self.generator.params["pitch_repertoire"]
+        for hand in ("R", "L"):
+            for pitch_type in base["type_targets"]["holding"][hand]:
+                with self.subTest(hand=hand, pitch_type=pitch_type):
+                    settings = copy.deepcopy(base)
+                    settings["type_targets"]["holding"][hand][pitch_type] = 0
+                    model = PitchMixModel(settings)
+                    self.assertEqual(0, model.weights[hand][pitch_type])
+
     def test_non_pitcher_has_no_pitcher_only_values(self):
         player = make_player("PLYTESTCF000000000001", grade=2, position="CF")
         snapshot = self.generator.generate(player, self.year, self.seed)
@@ -226,6 +239,27 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         player = make_player("PLYVALID0000000000001", grade=1, position="P")
         snapshot = self.generator.generate(player, self.year, self.seed)
         validate_ability_snapshot(snapshot)
+
+    def test_snapshot_validator_rejects_more_pitches_than_the_limit(self):
+        """共通の検証も、ストレート＋変化球の上限（6種類）を超える球種を受け入れない。"""
+        import dataclasses
+
+        from game_core.abilities import PitchAbility, max_pitch_count
+
+        self.assertEqual(6, max_pitch_count())
+        player = make_player("PLYVALID0000000000002", grade=1, position="P")
+        snapshot = self.generator.generate(player, self.year, self.seed)
+        types = ["four_seam"] + [t for t in self.generator.params["pitch_repertoire"]["pitch_types"]
+                                 if t != "four_seam"]
+
+        def with_pitches(count):
+            usages = [100 - (count - 1) * 5] + [5] * (count - 1)
+            pitches = tuple(PitchAbility(t, 40, 40, u) for t, u in zip(types[:count], usages))
+            return dataclasses.replace(snapshot, pitch_repertoire=pitches)
+
+        validate_ability_snapshot(with_pitches(6))
+        with self.assertRaisesRegex(ValueError, "invalid pitch count 7"):
+            validate_ability_snapshot(with_pitches(7))
 
     def test_structured_abilities_are_not_scalar_lookup(self):
         player = make_player("PLYSTRUCT000000000001", grade=2, position="P")
