@@ -142,7 +142,7 @@
     }
   },
   "pitch_repertoire": {
-    "description_ja": "投手の持ち球と投げる割合（game_definition.md §3.1 の球種）。持ち球はストレートと変化球。入学時（1年の4月）の変化球の数を breaking_count.entry_shares から引く。どの変化球を持つかは、3年の夏に球種ごとに持っている投手の割合（type_targets.holding）に合うよう、投げる腕ごとの重みを当てはめ（変化球の数の分布は type_targets.third_summer_count_shares）、その重みの比で1つずつ選ぶ。試合では球種の名前による違いを付けない（変化球を投げる割合と、球種ごとの質・制球だけが効く）",
+    "description_ja": "投手の持ち球と投げる割合（game_definition.md §3.1 の球種）。持ち球はストレートと変化球。入学時（1年の4月）の変化球の数を breaking_count.entry_shares から引き、在学中に覚える（player_growth_v1 の pitch_learning）。どの変化球を持つかは、3年の夏に球種ごとに持っている投手の割合（type_targets.holding）に合うよう、投げる腕ごとの重みを当てはめ（変化球の数の分布は type_targets.third_summer_count_shares）、その重みの比で1つずつ選ぶ。試合では球種の名前による違いを付けない（変化球を投げる割合と、球種ごとの質・制球だけが効く）",
     "pitcher_only": true,
     "pitch_types": [
       "four_seam",
@@ -163,7 +163,7 @@
       }
     },
     "type_targets": {
-      "description_ja": "3年の夏に球種ごとに持っている投手の割合の目安（全国の投手の平均）【推定】。資料A（2026年の高校生ドラフト候補の投手78人、右56・左22。フォークとスプリット、ツーシームとシュートをまとめ、記載なしの8人を除いた）の右／左の割合（スライダー95／91%、カーブ73／82%、チェンジアップ45／73%、フォーク・スプリット55／27%、カットボール20／18%、ツーシーム・シュート16／0%）を、全国の平均に合わせて少し下げた。シンカーは資料Aに区分がないので3〜5%とした。0にした球種は当てはめにも抽選にも入れない（持つ投手がいない）。fork はフォーク・スプリット、two_seam はシュートを含む。third_summer_count_shares は当てはめに使う3年の夏の変化球の数の分布（在学中に覚えて増えたあとの目安）【推定】",
+      "description_ja": "3年の夏に球種ごとに持っている投手の割合の目安（全国の投手の平均）【推定】。資料A（2026年の高校生ドラフト候補の投手78人、右56・左22。フォークとスプリット、ツーシームとシュートをまとめ、記載なしの8人を除いた）の右／左の割合（スライダー95／91%、カーブ73／82%、チェンジアップ45／73%、フォーク・スプリット55／27%、カットボール20／18%、ツーシーム・シュート16／0%）を、全国の平均に合わせて少し下げた。シンカーは資料Aに区分がないので3〜5%とした。0にした球種は当てはめにも抽選にも入れない（持つ投手がいない）。fork はフォーク・スプリット、two_seam はシュートを含む。third_summer_count_shares は当てはめに使う3年の夏の変化球の数の分布で、入学時の数と在学中に覚える割合（player_growth_v1 の pitch_learning）から出る値に合わせた【推定】",
       "source_url": "https://draft-repo.com/blog-entry-6493.html",
       "holding": {
         "R": {"two_seam": 0.10, "slider": 0.85, "curve": 0.62, "fork": 0.45, "changeup": 0.35, "sinker": 0.04, "cutter": 0.15},
@@ -175,7 +175,7 @@
       }
     },
     "usage": {
-      "description_ja": "投げる割合（合計100）。ストレート = center − per_extra_breaking ×（変化球の数 − 1）− per_quality_point ×（一番良い変化球の質 − quality_pivot）＋ 乱数（標準正規。負なら stddev_below 倍、正なら stddev_above 倍。資料Bは上に長い）を min〜max に収める。残りを変化球に、質の高い順に breaking_ratio ずつ小さい重みで分ける（一番使う変化球が変化球の6割前後）。目安は資料B（甲子園の投手16人のストレートの割合：平均58%・中央57%・40〜86%。一番使う変化球が変化球の平均65%。球速ドットコム https://tokyudx.com/ ・NPBドラフト会議室 https://note.com/dorahuttofan ・スポーツナビ・SPAIA の一球速報の集計）。全国の平均はこれと同じくらいか少し高いとみた【推定】",
+      "description_ja": "投げる割合（合計100）。ストレート = center − per_extra_breaking ×（変化球の数 − 1）− per_quality_point ×（一番良い変化球の質 − quality_pivot）＋ 乱数（標準正規。負なら stddev_below 倍、正なら stddev_above 倍。資料Bは上に長い）を min〜max に収める。在学中に変化球を覚えたら、今の割合から per_extra_breaking だけ下げる（急に大きく変わらないように。入学時の min〜max には収めず、1以上で変化球にそれぞれ1以上を残せる範囲にする。上がることはない）。残りを変化球に、質の高い順に breaking_ratio ずつ小さい重みで分ける（一番使う変化球が変化球の6割前後）。目安は資料B（甲子園の投手16人のストレートの割合：平均58%・中央57%・40〜86%。一番使う変化球が変化球の平均65%。球速ドットコム https://tokyudx.com/ ・NPBドラフト会議室 https://note.com/dorahuttofan ・スポーツナビ・SPAIA の一球速報の集計）。全国の平均はこれと同じくらいか少し高いとみた【推定】",
       "fastball": {
         "center": 62,
         "per_extra_breaking": 2.5,

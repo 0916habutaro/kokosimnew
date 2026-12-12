@@ -336,7 +336,8 @@ def new_player_state(generator, growth: PlayerGrowth, pitch_types: list[str], *,
         growth.bootstrap(
             values, position=player.primary_position, entry_year=player.entry_year,
             first_year=first_year, type_index=growth_type, potential=potential,
-            velocity_potential=velocity_potential, deferred=deferred, rng=rng,
+            velocity_potential=velocity_potential, deferred=deferred, rng=rng, throws=player.throws,
+            pitch_mix=generator.base_generator.pitch_mix,
         )
     return PlayerState(
         values, growth_type, potential, velocity_potential=velocity_potential,
@@ -1060,6 +1061,7 @@ class RosterBook:
                 return
             self.build_rosters(year)
             namespace = self.growth.config["rng_namespaces"]["month"]
+            pitch_mix = self._base().pitch_mix  # 覚える球種は名簿の生成・検証と同じ設定
             for school_id in self.schools(year):
                 practice_multiplier = (self.coaches.practice_for(school_id, first)[2]
                                        if self.coaches is not None else 1.0)
@@ -1085,6 +1087,9 @@ class RosterBook:
                         practice_multiplier=practice_multiplier,
                         deferred=state.deferred,
                     )
+                    if player.primary_position == "P":
+                        self.growth.learn_pitch(state.values, pitch_mix=pitch_mix, throws=player.throws,
+                                                month=month.month, rng=rng, healthy_share=healthy / days)
                     state.games = 0
                     if month.month == 3:
                         state.season_games = 0

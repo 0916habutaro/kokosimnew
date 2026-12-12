@@ -171,6 +171,109 @@ class RosterBookTests(unittest.TestCase):
                 (loaded.state(player).growth_type, loaded.state(player).potential),
             )
 
+    def test_learned_pitches_are_saved_and_shown_on_the_player_page(self):
+        """在学中に覚えた変化球は、保存・読み込みと、選手の画面の能力・年度末の記録に残る。"""
+        from game_core.roster_book import decode_closed_record
+        from phase2_engine.screen.player_views import ability_values, snapshot_values
+
+        book = _book()
+        pitchers = [p for school in TEAMS for p in book.roster(2026, school).players
+                    if p.primary_position == "P"]
+        before = {p.player_id: book.ability(p).pitch_repertoire for p in pitchers}
+        # どの投手も毎月必ず覚えるようにする（覚え方の確率は test_player_growth で確かめる）
+        book.growth.learning_chance = dict.fromkeys(range(1, 6), 1.0)
+        book.growth.learning_max_chance = 1.0
+        book.grow(date(2026, 12, 31))
+        learned = [p for p in pitchers if len(book.ability(p).pitch_repertoire) > len(before[p.player_id])]
+        self.assertTrue(learned)
+        for player in learned:
+            old, new = before[player.player_id], book.ability(player).pitch_repertoire
+            self.assertEqual([q.pitch_type for q in old], [q.pitch_type for q in new[:len(old)]])
+            self.assertEqual(100, sum(q.usage for q in new))
+        loaded = self._loaded(book)
+        for player in pitchers:
+            self.assertEqual(book.ability(player), loaded.ability(player))
+        player = learned[0]
+        shown = snapshot_values(loaded.ability(player))["pitches"]
+        self.assertEqual(len(before[player.player_id]) + 1, len(shown))
+        self.assertEqual(loaded.ability(player).pitch_repertoire[-1].pitch_type, shown[-1]["pitch_type"])
+        for month in (1, 2, 3):
+            loaded.grow(date(2027, month, 28))
+        row = next(r for r in decode_closed_record(loaded.closed_record(2026, player.school_id))
+                   if r["player_id"] == player.player_id)
+        values = ability_values(row["abilities"], loaded.pitch_types())["pitches"]
+        self.assertEqual([q.pitch_type for q in loaded.ability(player).pitch_repertoire],
+                         [q["pitch_type"] for q in values])
+
+    def test_a_pitcher_out_injured_all_month_learns_no_pitch(self):
+        """覚える確率にも、ほかの能力の伸びと同じく怪我で休まなかった日の割合を掛ける。"""
+        from game_core.injuries import Injury
+
+        book = _book()
+        pitchers = [p for school in TEAMS for p in book.roster(2026, school).players
+                    if p.primary_position == "P"]
+        before = {p.player_id: len(book.ability(p).pitch_repertoire) for p in pitchers}
+        book.growth.learning_chance = dict.fromkeys(range(1, 6), 1.0)
+        book.growth.learning_max_chance = 1.0
+        injured, healthy = pitchers[::2], pitchers[1::2]
+        for player in injured:
+            book.state(player).injuries.append(Injury(date(2026, 12, 1), 31, 3))
+        book.grow(date(2026, 12, 31))
+        for player in injured:
+            self.assertEqual(before[player.player_id], len(book.ability(player).pitch_repertoire))
+        self.assertTrue(any(len(book.ability(p).pitch_repertoire) > before[p.player_id] for p in healthy))
+
+    def test_learned_pitches_follow_the_limit_of_the_roster_config(self):
+        """覚える球種の上限は、名簿の生成・検証と同じ設定（--config-dir など）に従う。変化球の上限を2にした
+        設定では、新規開始の上級生（開始前の月まで覚える）も、毎月の成長でも、ストレート＋変化球2つを超えない。"""
+        import json
+        from pathlib import Path
+        import shutil
+        import tempfile
+
+        from game_core.school_intake import SchoolAwarePlayerAbilityGenerator
+
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copytree(repo / "config", root / "config")
+            for name in ("data", "historical_data"):
+                (root / name).symlink_to(repo / name, target_is_directory=True)
+            path = root / "config" / "abilities" / "player_generation_v1.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            counts = payload["pitch_repertoire"]["breaking_count"]
+            counts["max"] = 2
+            counts["entry_shares"] = {"R": {"1": 0.5, "2": 0.5}, "L": {"1": 0.5, "2": 0.5}}
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            generator = SchoolAwarePlayerAbilityGenerator(root / "config" / "abilities")
+            self.assertEqual(3, generator.max_pitches)
+            book = RosterBook(TEAMS.__getitem__, first_year=2026, career_seed=7, ability_generator=generator)
+            pitchers = [p for school in TEAMS for p in book.roster(2026, school).players
+                        if p.primary_position == "P"]
+            before = {p.player_id: len(book.ability(p).pitch_repertoire) for p in pitchers}
+            self.assertTrue(all(n <= 3 for n in before.values()))
+            # 新規開始の並列処理（子のプロセスが --config-dir から読み直す生成器）でも同じ上限
+            from game_core import roster_parallel
+            from game_core.player_growth import PITCH_FIELDS, PITCH_OFFSET
+
+            players = book.roster(2026, "SCH-A").players
+            saved = roster_parallel._worker
+            try:
+                roster_parallel._init(str(root / "config" / "abilities"), 2026, 7)
+                states = roster_parallel._school((2026, book._intake_inputs(players)))
+            finally:
+                roster_parallel._worker = saved
+            counts = [(len(state.values) - PITCH_OFFSET) // PITCH_FIELDS
+                      for player, state in zip(players, states, strict=True) if player.primary_position == "P"]
+            self.assertTrue(counts)
+            self.assertTrue(all(2 <= n <= 3 for n in counts))
+            book.growth.learning_chance = dict.fromkeys(range(1, 6), 1.0)
+            book.growth.learning_max_chance = 1.0
+            book.grow(date(2026, 12, 31))
+            after = {p.player_id: len(book.ability(p).pitch_repertoire) for p in pitchers}
+            self.assertTrue(all(n <= 3 for n in after.values()))
+            self.assertTrue(any(after[pid] > n for pid, n in before.items()))
+
     def test_closed_record_keeps_names_and_year_end_abilities(self):
         from game_core.roster_book import decode_closed_record
 

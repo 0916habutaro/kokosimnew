@@ -5,7 +5,11 @@ from collections import Counter
 import random
 import unittest
 
-from game_core.player_growth import POTENTIAL_SCALE, SCALARS, TYPES, PlayerGrowth
+from game_core.abilities import PlayerAbilityGenerator
+from game_core.player_growth import PITCH_OFFSET, POTENTIAL_SCALE, SCALARS, TYPES, PlayerGrowth
+
+# 球種の選び方は名簿の生成と同じ設定のもの（PlayerAbilityGenerator.pitch_mix）を渡す
+PITCH_MIX = PlayerAbilityGenerator().pitch_mix
 
 
 CONTACT = SCALARS.index("contact")
@@ -202,6 +206,7 @@ class PlayerGrowthTests(unittest.TestCase):
         self.growth.bootstrap(
             grown, position="P", entry_year=2024, first_year=2026, type_index=1,
             potential=POTENTIAL_SCALE, velocity_potential=POTENTIAL_SCALE, rng=random.Random(1),
+            pitch_mix=PITCH_MIX,
         )
         rng = random.Random(1)
         games = self.growth.config["bootstrap"]["games_per_month"]
@@ -212,8 +217,97 @@ class PlayerGrowthTests(unittest.TestCase):
                     potential=POTENTIAL_SCALE, velocity_potential=POTENTIAL_SCALE,
                     games=int(games[str(month)]), month=month, rng=rng,
                 )
+                self.growth.learn_pitch(expected, pitch_mix=PITCH_MIX, throws="R", month=month, rng=rng)
         self.assertEqual(expected, grown)
         self.assertGreater(grown[VELOCITY], 125)
+
+    def _pitches(self, values):
+        types = PITCH_MIX.types
+        return [(types[values[i]], values[i + 1], values[i + 2], values[i + 3])
+                for i in range(PITCH_OFFSET, len(values), 4)]
+
+    def test_learning_adds_a_weaker_pitch_and_lowers_the_fastball_share_a_little(self):
+        types = PITCH_MIX.types
+        learned = 0
+        for seed in range(400):
+            values = _values(50, pitcher=True)[:PITCH_OFFSET]
+            values += bytes((types.index("four_seam"), 50, 50, 60, types.index("slider"), 60, 50, 40))
+            rng = random.Random(seed)
+            for month in MONTHS:
+                if self.growth.learn_pitch(values, pitch_mix=PITCH_MIX, throws="L", month=month, rng=rng):
+                    break
+            else:
+                continue
+            learned += 1
+            pitches = self._pitches(values)
+            self.assertEqual(3, len(pitches))
+            new = pitches[-1]
+            self.assertNotIn(new[0], ("four_seam", "slider"))
+            self.assertLess(new[1], 60)
+            self.assertLessEqual(new[2], 50)
+            self.assertEqual(100, sum(p[3] for p in pitches))
+            # ストレートは少しだけ下がり、一番使う変化球は質の高いスライダーのまま
+            self.assertEqual(round(60 - PITCH_MIX.fastball_rule["per_extra_breaking"]), pitches[0][3])
+            self.assertGreater(pitches[1][3], new[3])
+        self.assertGreater(learned, 20)
+        self.assertLess(learned, 200)
+
+    def test_learning_never_raises_the_fastball_share_of_edited_pitchers(self):
+        """編集でストレートを入学時の範囲（32〜88%）の外にした投手も、覚えたあとは今の割合から少し下げる。"""
+        model = PITCH_MIX
+        chance = self.growth.learning_chance, self.growth.learning_max_chance
+        self.growth.learning_chance, self.growth.learning_max_chance = dict.fromkeys(range(1, 6), 1.0), 1.0
+        try:
+            for fastball, expected in ((10, 8), (2, 1), (95, 92)):
+                values = _values(50, pitcher=True)[:PITCH_OFFSET]
+                values += bytes((model.types.index("four_seam"), 50, 50, fastball,
+                                 model.types.index("slider"), 60, 50, 100 - fastball))
+                self.assertIsNotNone(self.growth.learn_pitch(values, pitch_mix=PITCH_MIX, throws="R", month=12, rng=random.Random(1)))
+                pitches = self._pitches(values)
+                self.assertEqual(expected, pitches[0][3])
+                self.assertEqual(100, sum(p[3] for p in pitches))
+                self.assertTrue(all(p[3] >= 1 for p in pitches))
+        finally:
+            self.growth.learning_chance, self.growth.learning_max_chance = chance
+        # 変化球にそれぞれ1%を残せないときだけ、それより下げる
+        self.assertEqual(95, model.after_learning(99, breaking=5))
+        self.assertEqual(1, model.after_learning(1, breaking=5))
+
+    def test_learning_chance_follows_the_healthy_days(self):
+        """怪我で休まなかった日の割合を覚える確率に掛ける（丸1か月休んだら覚えない）。"""
+        model = PITCH_MIX
+
+        def learned(share):
+            count = 0
+            for seed in range(2000):
+                values = _values(50, pitcher=True)[:PITCH_OFFSET]
+                values += bytes((model.types.index("four_seam"), 50, 50, 60, model.types.index("slider"), 60, 50, 40))
+                count += self.growth.learn_pitch(values, pitch_mix=PITCH_MIX, throws="R", month=12, rng=random.Random(seed),
+                                                 healthy_share=share) is not None
+            return count
+
+        full, half = learned(1.0), learned(0.5)
+        self.assertEqual(0, learned(0.0))
+        self.assertGreater(full, 30)
+        self.assertAlmostEqual(0.5, half / full, delta=0.15)
+
+    def test_learning_stops_at_the_most_breaking_pitches_and_follows_the_hand(self):
+        model = PITCH_MIX
+        values = _values(50, pitcher=True)[:PITCH_OFFSET]
+        values += bytes((model.types.index("four_seam"), 50, 50, 50))
+        for pitch_type in model.breaking[:model.max_breaking]:
+            values += bytes((model.types.index(pitch_type), 90, 90, 10))
+        values[PITCH_OFFSET + 3] = 100 - 10 * model.max_breaking
+        before = bytes(values)
+        rng = random.Random(3)
+        for _ in range(50):
+            self.assertIsNone(self.growth.learn_pitch(values, pitch_mix=PITCH_MIX, throws="R", month=12, rng=rng))
+        self.assertEqual(before, bytes(values))
+        # 左投げはツーシームをほとんど選ばない（右投げより重みが小さい）
+        held = {"slider"}
+        picks = {hand: sum(model.pick(hand, held, random.Random(i).random()) == "two_seam" for i in range(2000))
+                 for hand in ("R", "L")}
+        self.assertGreater(picks["R"], 5 * max(1, picks["L"]))
 
 if __name__ == "__main__":
     unittest.main()

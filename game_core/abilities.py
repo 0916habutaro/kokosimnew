@@ -289,6 +289,13 @@ class PitchMixModel:
         rule = self.fastball_rule
         return self._clamp_fastball(fastball - rule["per_quality_point"] * quality_change, breaking)
 
+    def after_learning(self, fastball: int, *, breaking: int) -> int:
+        """変化球を覚えたあと：今の割合から ``per_extra_breaking`` だけ下げる。入学時の範囲には収めず
+        （編集した値などから急に変わらないように）、1以上で、変化球（``breaking`` 個）にそれぞれ
+        1以上を残せる範囲にする。上がることはない。"""
+        lowered = int(round(fastball - self.fastball_rule["per_extra_breaking"]))
+        return max(1, min(fastball, lowered, 100 - breaking))
+
     def usages(self, pitches: Sequence[tuple[str, int]], fastball: int) -> list[int]:
         """(球種, 質) の並びに対する投げる割合（合計100）。ストレートは ``fastball``、変化球は質の高い順に
         ``breaking_ratio`` ずつ小さい重みで分ける（同じ質なら並びの先）。"""
@@ -320,7 +327,9 @@ class PlayerAbilityGenerator:
         self.scale = self.configs["ability_scale_v1"]
         self.generation = self.configs["player_generation_v1"]
         self.params = self.generation.payload
-        self.max_pitches = pitch_mix_model(self.params["pitch_repertoire"]).max_pitches
+        # 球種の選び方・上限。名簿の生成・検証・在学中に覚える球種で同じものを使う
+        self.pitch_mix = pitch_mix_model(self.params["pitch_repertoire"])
+        self.max_pitches = self.pitch_mix.max_pitches
 
     @staticmethod
     def _config_fields(
