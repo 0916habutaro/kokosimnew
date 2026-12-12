@@ -58,11 +58,11 @@ def _percentile(sorted_values: list[int], q: float) -> int:
     return int(round(value))
 
 
-def _metric_bounds(metric: str) -> tuple[int, int]:
+def _metric_bounds(metric: str, max_pitches: int) -> tuple[int, int]:
     if metric == "velocity_kmh":
         return 100, 165
     if metric == "pitch_count":
-        return 2, 4
+        return 2, max_pitches
     if metric == "primary_position_aptitude":
         return 60, 100
     return 1, 100
@@ -75,9 +75,10 @@ def _row(
     segment: str,
     metric: str,
     values: list[int],
+    max_pitches: int,
 ) -> AbilityAuditRow:
     ordered = sorted(values)
-    low, high = _metric_bounds(metric)
+    low, high = _metric_bounds(metric, max_pitches)
     return AbilityAuditRow(
         seed=seed,
         dimension=dimension,
@@ -115,7 +116,9 @@ def audit_ability_snapshots(
     snapshots: Iterable[PlayerAbilitySnapshot],
     *,
     seed: int,
+    max_pitches: int,
 ) -> list[AbilityAuditRow]:
+    """``max_pitches`` は持てる球種の数の上限（使っている設定の ``PitchMixModel.max_pitches``）。"""
     buckets: dict[tuple[str, str, str], list[int]] = defaultdict(list)
 
     def add(
@@ -210,6 +213,7 @@ def audit_ability_snapshots(
             segment=segment,
             metric=metric,
             values=values,
+            max_pitches=max_pitches,
         )
         for (dimension, segment, metric), values in buckets.items()
         if values

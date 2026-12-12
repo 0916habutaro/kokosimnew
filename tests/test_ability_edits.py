@@ -71,6 +71,15 @@ class AbilityEditTests(unittest.TestCase):
             self.editor.player(original, {'pitch_repertoire': pitches}, b.pitch_types())
         with self.assertRaises(ValueError):
             self.editor.player(original, {'velocity_kmh': 166}, b.pitch_types())
+        # 持ち球はストレートと変化球5つまで（在学中に覚える上限と同じ）
+        self.assertEqual(6, self.editor.max_pitches)
+        many = [dict(pitch_type=t, quality=50, command=50, usage=u)
+                for t, u in zip(b.pitch_types(), (50, 10, 10, 10, 10, 10, 0, 0))]
+        edited = self.editor.player(original, {'pitch_repertoire': many[:6]}, b.pitch_types())
+        self.assertEqual(6, len(edited.pitch_repertoire))
+        many[6]['usage'], many[0]['usage'] = 5, 45
+        with self.assertRaisesRegex(ValueError, '2〜6種類'):
+            self.editor.player(original, {'pitch_repertoire': many[:7]}, b.pitch_types())
 
     def test_edits_are_the_base_for_growth_and_recovery(self):
         b = book(); p = b.roster(2026, 'SCH-A').players[0]

@@ -74,12 +74,18 @@ class PitcherShuffleTests(unittest.TestCase):
     def test_pitch_allowance_counts_both_outings(self):
         staff = {t.school_id: t.team_strength.pitching_staff.entries[0].player_id for t in self.teams}
         allowances = {pid: 95 for pid in staff.values()}
+        # 上限に届いた打者の打撃が終わるまでは投げられる（game_rules_v1 の pitch_limit）ので、
+        # 超えるのは最後の打者の1打席の分まで
+        rule = self.sim.params['pitch_count']
+        one_batter = (max(low + extra for low, extra in rule['by_event'].values())
+                      + int(rule['tendency']['max_extra'])
+                      + int(self.sim.params['strategy']['two_strike']['extra_pitches']))
         returned = 0
         for i in range(120):
             _, result = self.play(i, pitch_allowances=allowances)
             for row in result.pitcher_stats:
                 if row.player_id in allowances:
-                    self.assertLessEqual(row.pitches, 95)
+                    self.assertLess(row.pitches, 95 + one_batter)
             returned += sum(c.reason == 'pitcher_return' for _, c in self.shuffles(result))
         self.assertGreater(returned, 0)
 

@@ -29,6 +29,7 @@ def make_player(
     grade: int,
     position: str,
     roster_no: int = 1,
+    throws: str = "R",
 ) -> Player:
     return Player(
         player_id=player_id,
@@ -51,7 +52,7 @@ def make_player(
             else "outfielder"
         ),
         bats="R",
-        throws="R",
+        throws=throws,
         roster_status="active_core",
         generation_seed=2026100701,
     )
@@ -94,7 +95,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         self.assertGreaterEqual(snapshot.velocity_kmh, 100)
         self.assertLessEqual(snapshot.velocity_kmh, 165)
         self.assertGreaterEqual(len(snapshot.pitch_repertoire), 2)
-        self.assertLessEqual(len(snapshot.pitch_repertoire), 4)
+        self.assertLessEqual(len(snapshot.pitch_repertoire), 6)
         self.assertIn(
             "four_seam",
             {pitch.pitch_type for pitch in snapshot.pitch_repertoire},
@@ -103,6 +104,96 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             100,
             sum(pitch.usage for pitch in snapshot.pitch_repertoire),
         )
+
+    def test_entry_repertoire_follows_hand_and_fastball_targets(self):
+        """入学時：ストレートが中心で、変化球は質の高い球種を一番使う。左投げはフォーク・ツーシームが少なく
+        チェンジアップが多い（3年の夏の目安に向かって在学中に増える）。"""
+        holding = {"R": {}, "L": {}}
+        fastball = []
+        pitchers = {"R": 0, "L": 0}
+        for hand in ("R", "L"):
+            for index in range(1500):
+                player = make_player(f"PLYTESTP{hand}{index:012d}", grade=1, position="P", throws=hand)
+                pitches = self.generator.generate(player, self.year, self.seed).pitch_repertoire
+                self.assertEqual("four_seam", pitches[0].pitch_type)
+                breaking = pitches[1:]
+                self.assertTrue(1 <= len(breaking) <= 5)
+                main = max(breaking, key=lambda p: p.usage)
+                self.assertEqual(max(p.quality for p in breaking), main.quality)
+                fastball.append(pitches[0].usage)
+                pitchers[hand] += 1
+                for pitch in breaking:
+                    holding[hand][pitch.pitch_type] = holding[hand].get(pitch.pitch_type, 0) + 1
+        share = {hand: {t: n / pitchers[hand] for t, n in counts.items()} for hand, counts in holding.items()}
+        self.assertGreater(share["R"]["fork"], share["L"]["fork"] + 0.1)
+        self.assertGreater(share["L"]["changeup"], share["R"]["changeup"] + 0.1)
+        self.assertLess(share["L"].get("two_seam", 0), 0.03)
+        self.assertGreater(share["R"]["slider"], 0.7)
+        mean = sum(fastball) / len(fastball)
+        self.assertTrue(54 <= mean <= 64, mean)
+        self.assertLess(sum(f < 40 for f in fastball) / len(fastball), 0.05)
+
+    def test_selection_weights_reproduce_the_holding_targets(self):
+        from game_core.abilities import _subset_inclusion, pitch_mix_model
+
+        settings = self.generator.params["pitch_repertoire"]
+        model = pitch_mix_model(settings)
+        for hand in ("R", "L"):
+            targets = settings["type_targets"]
+            shares = {int(k): v for k, v in targets["third_summer_count_shares"][hand].items()}
+            inclusion = _subset_inclusion([model.weights[hand][t] for t in model.breaking], shares)
+            for pitch_type, value in zip(model.breaking, inclusion):
+                self.assertAlmostEqual(targets["holding"][hand][pitch_type], value, delta=0.05)
+
+    def test_a_zero_holding_target_is_never_chosen(self):
+        """保有率の目安が0%の球種は、重みの当てはめにも抽選にも入れない（左投げのツーシームの目安は0〜2%）。"""
+        import random
+
+        from game_core.abilities import PitchMixModel
+
+        settings = copy.deepcopy(self.generator.params["pitch_repertoire"])
+        settings["type_targets"]["holding"]["L"]["two_seam"] = 0
+        model = PitchMixModel(settings)
+        self.assertEqual(0, model.weights["L"]["two_seam"])
+        self.assertGreater(model.weights["R"]["two_seam"], 0)
+        rng = random.Random(5)
+        for _ in range(300):
+            rolls = {t: rng.random() for t in model.breaking}
+            self.assertNotIn("two_seam", model.order("L", rolls))
+            self.assertNotEqual("two_seam", model.pick("L", {"slider"}, rng.random()))
+        held = set(model.breaking) - {"two_seam"}
+        self.assertIsNone(model.pick("L", held, 0.5))
+
+    def test_any_single_zero_holding_target_keeps_the_model_working(self):
+        """どの球種の目安を0%にしても、重みの当てはめが止まらない（残りの重みは選んでいないものを直接足す）。"""
+        from game_core.abilities import PitchMixModel
+
+        base = self.generator.params["pitch_repertoire"]
+        for hand in ("R", "L"):
+            for pitch_type in base["type_targets"]["holding"][hand]:
+                with self.subTest(hand=hand, pitch_type=pitch_type):
+                    settings = copy.deepcopy(base)
+                    settings["type_targets"]["holding"][hand][pitch_type] = 0
+                    model = PitchMixModel(settings)
+                    self.assertEqual(0, model.weights[hand][pitch_type])
+
+    def test_zero_holding_targets_that_cannot_meet_the_count_shares_still_fit(self):
+        """0%を複数にして、目安と変化球の数の分布が両立しなくても、近い重みで打ち切る（0除算で止まらない）。"""
+        from game_core.abilities import PitchMixModel
+
+        base = self.generator.params["pitch_repertoire"]
+        for zeros in (("curve", "fork", "changeup"), tuple(t for t in base["type_targets"]["holding"]["L"]
+                                                              if t != "slider")):
+            with self.subTest(zeros=zeros):
+                settings = copy.deepcopy(base)
+                for pitch_type in zeros:
+                    settings["type_targets"]["holding"]["L"][pitch_type] = 0
+                weights = PitchMixModel(settings).weights["L"]
+                for pitch_type, weight in weights.items():
+                    if pitch_type in zeros:
+                        self.assertEqual(0, weight)
+                    else:
+                        self.assertGreater(weight, 0)
 
     def test_non_pitcher_has_no_pitcher_only_values(self):
         player = make_player("PLYTESTCF000000000001", grade=2, position="CF")
@@ -165,7 +256,52 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
     def test_snapshot_validator_accepts_generated_values(self):
         player = make_player("PLYVALID0000000000001", grade=1, position="P")
         snapshot = self.generator.generate(player, self.year, self.seed)
-        validate_ability_snapshot(snapshot)
+        validate_ability_snapshot(snapshot, max_pitches=self.generator.max_pitches)
+
+    def test_snapshot_validator_rejects_more_pitches_than_the_limit(self):
+        """共通の検証も、使っている設定の上限（ストレート＋変化球の上限。今は6種類）を超える球種を受け入れない。"""
+        import dataclasses
+
+        from game_core.abilities import PitchAbility
+
+        limit = self.generator.max_pitches
+        self.assertEqual(6, limit)
+        player = make_player("PLYVALID0000000000002", grade=1, position="P")
+        snapshot = self.generator.generate(player, self.year, self.seed)
+        types = ["four_seam"] + [t for t in self.generator.params["pitch_repertoire"]["pitch_types"]
+                                 if t != "four_seam"]
+
+        def with_pitches(count):
+            usages = [100 - (count - 1) * 5] + [5] * (count - 1)
+            pitches = tuple(PitchAbility(t, 40, 40, u) for t, u in zip(types[:count], usages))
+            return dataclasses.replace(snapshot, pitch_repertoire=pitches)
+
+        validate_ability_snapshot(with_pitches(6), max_pitches=limit)
+        with self.assertRaisesRegex(ValueError, "invalid pitch count 7"):
+            validate_ability_snapshot(with_pitches(7), max_pitches=limit)
+
+    def test_a_larger_breaking_limit_in_another_config_dir_is_used_for_validation_and_export(self):
+        """別の設定で変化球の上限を6にすると、生成・検証・CSV・監査がどれもその上限（7種類）を使う。"""
+        with tempfile.TemporaryDirectory() as td:
+            temp_config = Path(td) / "abilities"
+            shutil.copytree(CONFIG_DIR, temp_config)
+            path = temp_config / "player_generation_v1.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            counts = payload["pitch_repertoire"]["breaking_count"]
+            counts["max"] = 6
+            counts["entry_shares"] = {"R": {"6": 1.0}, "L": {"6": 1.0}}
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            generator = PlayerAbilityGenerator(temp_config)
+            self.assertEqual(7, generator.max_pitches)
+            snapshots = [generator.generate(make_player(f"PLYWIDE00000000000{i:03d}", grade=1, position="P"),
+                                            self.year, self.seed) for i in range(3)]
+            self.assertTrue(all(len(s.pitch_repertoire) == 7 for s in snapshots))
+            summary = write_ability_snapshots_csv(snapshots, Path(td) / "abilities.csv",
+                                                  max_pitches=generator.max_pitches)
+            self.assertEqual(3, summary["snapshot_count"])
+            rows = audit_ability_snapshots(snapshots, seed=self.seed, max_pitches=generator.max_pitches)
+            count = next(r for r in rows if r.dimension == "overall" and r.metric == "pitch_count")
+            self.assertEqual((7, 7), (count.maximum, count.upper_bound))
 
     def test_structured_abilities_are_not_scalar_lookup(self):
         player = make_player("PLYSTRUCT000000000001", grade=2, position="P")
@@ -187,7 +323,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "abilities.csv"
-            summary = write_ability_snapshots_csv(snapshots, path)
+            summary = write_ability_snapshots_csv(snapshots, path, max_pitches=self.generator.max_pitches)
             with path.open(encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.DictReader(f))
         self.assertEqual(3, summary["snapshot_count"])
@@ -244,7 +380,7 @@ class Stage13B2PlayerAbilityGenerationTests(unittest.TestCase):
             )
             for index in range(30)
         ]
-        rows = audit_ability_snapshots(snapshots, seed=self.seed)
+        rows = audit_ability_snapshots(snapshots, seed=self.seed, max_pitches=self.generator.max_pitches)
         contact = next(
             row
             for row in rows

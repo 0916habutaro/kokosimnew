@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import csv
+from functools import lru_cache
 import json
 import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator
+from statistics import NormalDist
+from typing import Iterable, Iterator, Sequence
 
 from phase2_engine.randomness import rng_for
 
@@ -139,33 +141,176 @@ def _clamp_round(value: float, low: int, high: int) -> int:
     return min(high, max(low, int(round(value))))
 
 
-def _normalized_usage_weights(raw: list[float]) -> list[int]:
-    """球種ごとの乱数（0〜1）から、合計100の投げる割合。"""
-    if not raw:
-        return []
-    pitch_types = list(range(len(raw)))
-    raw = [max(1e-12, value) for value in raw]
+def _apportion(total: int, weights: Sequence[float]) -> list[int]:
+    """``total`` を重みの比で整数に分ける（どれも1以上。端数は大きい順に1ずつ足す）。"""
+    count = len(weights)
+    if total < count:
+        raise ValueError("pitch usage: too few points to share")
+    weight_sum = sum(weights)
+    exact = [(total - count) * w / weight_sum for w in weights]
+    out = [1 + math.floor(value) for value in exact]
+    order = sorted(range(count), key=lambda i: (-(exact[i] - math.floor(exact[i])), i))
+    for index in order[:total - sum(out)]:
+        out[index] += 1
+    return out
 
-    available = 100 - len(pitch_types)
-    total = sum(raw)
-    exact = [value / total * available for value in raw]
-    floor_values = [math.floor(value) for value in exact]
-    usages = [1 + value for value in floor_values]
-    leftover = 100 - sum(usages)
 
-    remainders = sorted(
-        range(len(pitch_types)),
-        key=lambda index: (
-            -(exact[index] - floor_values[index]),
-            pitch_types[index],
-        ),
-    )
-    for index in remainders[:leftover]:
-        usages[index] += 1
+FASTBALL = "four_seam"
+HANDS = ("R", "L")
 
-    if sum(usages) != 100 or min(usages) < 1:
-        raise AssertionError("pitch usage normalization failed")
-    return usages
+
+def _subset_inclusion(weights: Sequence[float], count_shares: dict[int, float]) -> list[float]:
+    """重みの比で1つずつ選んでいく（選んだものは除く）とき、変化球の数が ``count_shares`` の分布なら、
+    それぞれが選ばれている確率。選んだ組み合わせごとの確率を数の小さい順に足していく。"""
+    n = len(weights)
+    reach = {0: 1.0}
+    out = [0.0] * n
+    largest = max(count_shares)
+    for size in range(largest + 1):
+        share = count_shares.get(size, 0.0)
+        following = {}
+        for mask, probability in reach.items():
+            members = [i for i in range(n) if mask >> i & 1]
+            if share:
+                for i in members:
+                    out[i] += share * probability
+            if size == largest:
+                continue
+            rest = [i for i in range(n) if not mask >> i & 1]
+            left = sum(weights[i] for i in rest)  # 「全体−選んだ分」だと丸めで0になることがある
+            for i in rest:
+                key = mask | 1 << i
+                following[key] = following.get(key, 0.0) + probability * weights[i] / left
+        reach = following
+    return out
+
+
+WEIGHT_FLOOR = 1e-9  # 当てはめで重みが丸めで0にならないようにする下限（抽選にはほぼ効かない）
+
+
+def fit_selection_weights(types: Sequence[str], holding: dict, count_shares: dict) -> dict[str, float]:
+    """球種ごとの「持っている投手の割合」の目安に合う、選ぶ重み。変化球の数の分布は ``count_shares``。
+    目安が0の球種は重み0（当てはめにも抽選にも入れない）。選べる球種より多い数は、選べる数に寄せる。
+    目安と数の分布が両立しない（例：選べる球種が少なく、どれも必ず選ばれる）ときは、目安に近い重みで
+    打ち切る（重みは ``WEIGHT_FLOOR`` より小さくしない）。"""
+    chosen = [t for t in types if float(holding[t]) > 0]
+    out = dict.fromkeys(types, 0.0)
+    if not chosen:
+        return out
+    target = [float(holding[t]) for t in chosen]
+    shares = {}
+    for k, v in count_shares.items():
+        size = min(int(k), len(chosen))
+        shares[size] = shares.get(size, 0.0) + float(v)
+    weights = list(target)
+    for _ in range(300):
+        inclusion = _subset_inclusion(weights, shares)
+        if max(abs(a - b) for a, b in zip(inclusion, target)) < 1e-6:
+            break
+        weights = [w * t / p if p > 0 else w for w, t, p in zip(weights, target, inclusion)]
+        scale = sum(weights)
+        weights = [max(WEIGHT_FLOOR, w / scale) for w in weights]
+    out.update(zip(chosen, weights))
+    return out
+
+
+class PitchMixModel:
+    """球種の選ばれ方（投げる腕ごと）・入学時の変化球の数・投げる割合（``player_generation_v1`` の
+    ``pitch_repertoire``）。試合では球種の名前による違いを付けない（変化球を投げる割合と、球種ごとの
+    質・制球だけが効く）。"""
+
+    def __init__(self, settings: dict):
+        self.types = tuple(settings["pitch_types"])
+        self.breaking = tuple(t for t in self.types if t != FASTBALL)
+        counts = settings["breaking_count"]
+        self.max_breaking = int(counts["max"])
+        self.max_pitches = self.max_breaking + 1  # 持てる球種の数の上限（ストレート＋変化球）
+        self.entry_shares = {
+            hand: [float(counts["entry_shares"][hand].get(str(k), 0.0)) for k in range(1, self.max_breaking + 1)]
+            for hand in HANDS
+        }
+        targets = settings["type_targets"]
+        self.weights = {
+            hand: fit_selection_weights(self.breaking, targets["holding"][hand],
+                                        targets["third_summer_count_shares"][hand])
+            for hand in HANDS
+        }
+        usage = settings["usage"]
+        rule = usage["fastball"]
+        self.fastball_rule = {key: float(rule[key]) for key in
+                              ("center", "per_extra_breaking", "per_quality_point", "quality_pivot",
+                               "stddev_below", "stddev_above", "min", "max")}
+        self.breaking_ratio = float(usage["breaking_ratio"])
+
+    def entry_count(self, hand: str, roll: float) -> int:
+        """入学時の変化球の数。"""
+        for count, share in enumerate(self.entry_shares[hand], start=1):
+            if roll < share:
+                return count
+            roll -= share
+        return len(self.entry_shares[hand])
+
+    def order(self, hand: str, rolls: dict[str, float]) -> list[str]:
+        """変化球を覚える順（重みの比で1つずつ選ぶのと同じ。球種ごとに乱数を1つ使う）。重み0の球種は入れない。"""
+        weights = self.weights[hand]
+        return sorted((t for t in self.breaking if weights[t] > 0),
+                      key=lambda t: (-math.log(max(rolls[t], 1e-12)) / weights[t], t))
+
+    def pick(self, hand: str, held, roll: float) -> str | None:
+        """まだ持っていない変化球から、重みの比で1つ選ぶ（重み0の球種は選ばない）。"""
+        weights = self.weights[hand]
+        left = [t for t in self.breaking if t not in held and weights[t] > 0]
+        if not left:
+            return None
+        point = roll * sum(weights[t] for t in left)
+        for pitch_type in left:
+            point -= weights[pitch_type]
+            if point < 0:
+                return pitch_type
+        return left[-1]
+
+    def _clamp_fastball(self, value: float, breaking: int) -> int:
+        rule = self.fastball_rule
+        return min(int(rule["max"]), 100 - breaking, max(int(rule["min"]), int(round(value))))
+
+    def fastball(self, breaking: int, main_quality: float, roll: float) -> int:
+        """ストレートの割合。変化球が多いほど、一番良い変化球の質が高いほど下がる。"""
+        rule = self.fastball_rule
+        noise = NormalDist().inv_cdf(min(1 - 1e-9, max(1e-9, roll)))
+        noise *= rule["stddev_above"] if noise > 0 else rule["stddev_below"]
+        return self._clamp_fastball(
+            rule["center"] - rule["per_extra_breaking"] * (breaking - 1)
+            - rule["per_quality_point"] * (main_quality - rule["quality_pivot"]) + noise,
+            breaking,
+        )
+
+    def shift_fastball(self, fastball: int, *, quality_change: float, breaking: int) -> int:
+        """入学時（学校ごとの生成）：一番良い変化球の質が変わった分だけずらす（入学時の範囲に収める）。"""
+        rule = self.fastball_rule
+        return self._clamp_fastball(fastball - rule["per_quality_point"] * quality_change, breaking)
+
+    def usages(self, pitches: Sequence[tuple[str, int]], fastball: int) -> list[int]:
+        """(球種, 質) の並びに対する投げる割合（合計100）。ストレートは ``fastball``、変化球は質の高い順に
+        ``breaking_ratio`` ずつ小さい重みで分ける（同じ質なら並びの先）。"""
+        breaking = [i for i, (t, _) in enumerate(pitches) if t != FASTBALL]
+        if not breaking:
+            return [100]
+        ranked = sorted(breaking, key=lambda i: (-pitches[i][1], i))
+        shares = _apportion(100 - fastball, [self.breaking_ratio ** rank for rank in range(len(ranked))])
+        out = [fastball] * len(pitches)
+        for index, share in zip(ranked, shares):
+            out[index] = share
+        return out
+
+
+@lru_cache(maxsize=8)
+def _pitch_mix_model(encoded: str) -> PitchMixModel:
+    return PitchMixModel(json.loads(encoded))
+
+
+def pitch_mix_model(settings: dict) -> PitchMixModel:
+    """``pitch_repertoire`` の設定ごとに1つ（重みの当てはめを毎回しない）。"""
+    return _pitch_mix_model(json.dumps(settings, sort_keys=True))
 
 
 class PlayerAbilityGenerator:
@@ -175,6 +320,7 @@ class PlayerAbilityGenerator:
         self.scale = self.configs["ability_scale_v1"]
         self.generation = self.configs["player_generation_v1"]
         self.params = self.generation.payload
+        self.max_pitches = pitch_mix_model(self.params["pitch_repertoire"]).max_pitches
 
     @staticmethod
     def _config_fields(
@@ -239,20 +385,17 @@ class PlayerAbilityGenerator:
     def _pitch_repertoire(self, player: Player, rng, *, draw_quality: bool = True,
                           ) -> tuple[PitchAbility, ...]:
         """球種。投手でなくても、どの選手も同じ数だけ乱数を引く（守備位置が変わっても、
-        このあとに同じ列から引く値が変わらない）。"""
+        このあとに同じ列から引く値が変わらない）。持ち球はストレートと、入学時の数の変化球
+        （投げる腕ごとの重みの比で選ぶ。``PitchMixModel``）。"""
         settings = self.params["pitch_repertoire"]
-        count_settings = settings["pitch_count"]
-        low, high = int(count_settings["min"]), int(count_settings["max"])
-        all_types = list(settings["pitch_types"])
-        mandatory = ["four_seam"] if "four_seam" in all_types else []
-        remaining = [pitch_type for pitch_type in all_types if pitch_type not in mandatory]
+        model = pitch_mix_model(settings)
         field_params = settings["per_pitch_fields"]
 
         count_roll = rng.random()
-        order = {pitch_type: rng.random() for pitch_type in remaining}
-        usage_roll = {pitch_type: rng.random() for pitch_type in all_types}
+        order_roll = {pitch_type: rng.random() for pitch_type in model.breaking}
+        fastball_roll = rng.random()
         drawn = {}
-        for pitch_type in all_types:
+        for pitch_type in model.types:
             values = []
             for name in ("quality", "command"):
                 rule = field_params[name]
@@ -263,10 +406,13 @@ class PlayerAbilityGenerator:
         if player.primary_position != "P":
             return ()
 
-        count = min(high, low + int(count_roll * (high - low + 1)))
-        selected = mandatory + sorted(remaining, key=lambda t: (order[t], t))[
-            :max(0, count - len(mandatory))]
-        usages = _normalized_usage_weights([usage_roll[t] for t in selected])
+        count = model.entry_count(player.throws, count_roll)
+        selected = [FASTBALL, *model.order(player.throws, order_roll)[:count]]
+        if len(selected) < 2:
+            raise ValueError("pitch_repertoire: no breaking pitch can be chosen")
+        main_quality = max(drawn[t][0] for t in selected[1:])
+        fastball = model.fastball(len(selected) - 1, main_quality, fastball_roll)
+        usages = model.usages([(t, drawn[t][0]) for t in selected], fastball)
         return tuple(
             PitchAbility(pitch_type=pitch_type, quality=drawn[pitch_type][0],
                          command=drawn[pitch_type][1], usage=usage)
@@ -350,7 +496,7 @@ class PlayerAbilityGenerator:
             position_aptitude=aptitudes,
             pitch_repertoire=repertoire,
         )
-        validate_ability_snapshot(snapshot)
+        validate_ability_snapshot(snapshot, max_pitches=self.max_pitches)
         return snapshot
 
     def iter_roster(
@@ -383,7 +529,9 @@ class PlayerAbilityGenerator:
             )
 
 
-def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
+def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot, *, max_pitches: int) -> None:
+    """``max_pitches`` は持てる球種の数の上限。使っている設定の ``PitchMixModel.max_pitches`` を渡す
+    （生成・編集・出力で同じ上限を使う）。"""
     if snapshot.bats not in ("R", "L", "S") or snapshot.throws not in ("R", "L"):
         raise ValueError(f"{snapshot.player_id}: invalid bats/throws")
     if snapshot.platoon_trait is not None and snapshot.platoon_trait not in PLATOON_TRAITS:
@@ -438,7 +586,7 @@ def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
 
     repertoire = snapshot.pitch_repertoire
     if is_pitcher:
-        if not 2 <= len(repertoire) <= 4:
+        if not 2 <= len(repertoire) <= max_pitches:
             raise ValueError(
                 f"{snapshot.player_id}: invalid pitch count {len(repertoire)}"
             )
@@ -476,6 +624,8 @@ def validate_ability_snapshot(snapshot: PlayerAbilitySnapshot) -> None:
 def write_ability_snapshots_csv(
     snapshots: Iterable[PlayerAbilitySnapshot],
     path: str | Path,
+    *,
+    max_pitches: int,
 ) -> dict:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -517,7 +667,7 @@ def write_ability_snapshots_csv(
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for snapshot in snapshots:
-            validate_ability_snapshot(snapshot)
+            validate_ability_snapshot(snapshot, max_pitches=max_pitches)
             row = {
                 key: getattr(snapshot, key)
                 for key in fieldnames
