@@ -12,6 +12,8 @@
 - 個人成績の上位（打率・本塁打・防御率。規定は ``config/stats/player_rankings_v1.json``。
   少ない試合の選手で埋まらないよう、チームの試合数が ``--min-team-games`` 以上の選手だけ）
 - 3年の投手の球速の分布、能力ごとのSの人数（7月1日の名簿。7月1日がなければ最後の日）。
+- 投手の球種（``pitches``。7月1日の名簿だけで、7月1日まで進めていない年度は出さない）：球種ごとに持っている投手の割合と変化球の数の分布（投げる腕・学年ごと）、
+  ストレートの割合の分布（平均・下位10%・上位10%・40%未満と70%超の割合）、一番使う変化球が変化球に占める割合
 - 7月1日の県ごとの評判S〜Bの校数と割合、その割合と県の強さの順位相関、ランク別の主力の強さ。
   学年ごとに、主な能力（野手はミート・長打・選球・走力・守備・肩、投手は制球・スタミナ・球威・奪三振）の
   A以上（80以上）を1つ以上・2つ以上持つ人数、3年のSの人数、投手の球速 145・150km/h以上の人数と最速
@@ -1344,6 +1346,87 @@ def roster_shapes(book, year: int) -> dict:
     return third_year_shapes(batters, pitchers, types)
 
 
+BREAKING_COUNT_BANDS = ("0", "1", "2", "3", "4+")
+
+
+def _breaking_band(count: int) -> str:
+    return BREAKING_COUNT_BANDS[min(count, len(BREAKING_COUNT_BANDS) - 1)]
+
+
+def pitch_mix(book, year: int) -> dict:
+    """投手の球種（7月1日の名簿）：投げる腕（R・L・all）・学年（1〜3・all）ごとに、球種ごとに持っている
+    投手の割合、変化球の数の分布、ストレートの割合の分布、一番使う変化球が変化球に占める割合（変化球が
+    1つ以上の投手 ``all`` と2つ以上の投手 ``two_plus``）。"""
+    holders = defaultdict(Counter)
+    counts = defaultdict(Counter)
+    pitchers = Counter()
+    fastball = defaultdict(list)
+    main_share = defaultdict(list)
+    for school in book.schools(year):
+        for player in book.roster(year, school).players:
+            if player.primary_position != "P":
+                continue
+            pitches = book.base_ability(player).pitch_repertoire
+            breaking = [p for p in pitches if p.pitch_type != "four_seam"]
+            four_seam = sum(p.usage for p in pitches if p.pitch_type == "four_seam")
+            breaking_usage = sum(p.usage for p in breaking)
+            main = max((p.usage for p in breaking), default=0) / breaking_usage if breaking_usage else None
+            for hand in (player.throws, "all"):
+                for grade in (str(player.academic_year), "all"):
+                    key = (hand, grade)
+                    pitchers[key] += 1
+                    holders[key].update(p.pitch_type for p in breaking)
+                    counts[key][_breaking_band(len(breaking))] += 1
+                    fastball[key].append(four_seam)
+                    if main is not None:
+                        main_share[key + ("all",)].append(main)
+                        if len(breaking) >= 2:
+                            main_share[key + ("two_plus",)].append(main)
+    types = [t for t in book.pitch_types() if t != "four_seam"]
+    out = {"pitchers": {}, "holding": {}, "breaking_count": {}, "fastball": {}, "main_breaking_share": {}}
+    for (hand, grade), total in sorted(pitchers.items()):
+        out["pitchers"].setdefault(hand, {})[grade] = total
+        out["holding"].setdefault(hand, {})[grade] = {t: round(holders[hand, grade][t] / total, 4) for t in types}
+        cell = {band: round(counts[hand, grade][band] / total, 4) for band in BREAKING_COUNT_BANDS[1:]}
+        cell["mean"] = round(sum(holders[hand, grade].values()) / total, 3)
+        out["breaking_count"].setdefault(hand, {})[grade] = cell
+    for (hand, grade), values in sorted(fastball.items()):
+        ordered = sorted(values)
+        out["fastball"].setdefault(hand, {})[grade] = {
+            "mean": round(statistics.mean(ordered), 2),
+            "p10": ordered[int(0.1 * len(ordered))], "p90": ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))],
+            "under_40_share": round(sum(v < 40 for v in ordered) / len(ordered), 4),
+            "over_70_share": round(sum(v > 70 for v in ordered) / len(ordered), 4),
+        }
+    for (hand, grade, scope), values in sorted(main_share.items()):
+        out["main_breaking_share"].setdefault(scope, {}).setdefault(hand, {})[grade] = round(statistics.mean(values), 4)
+    return out
+
+
+def format_pitch_mix(mix: dict) -> list[str]:
+    from .screen.player_views import PITCH_LABELS
+
+    lines = []
+    for hand, label in (("R", "右投げ"), ("L", "左投げ")):
+        holding = mix["holding"].get(hand, {}).get("3")
+        count = mix["breaking_count"].get(hand, {}).get("3")
+        if not holding or not count:
+            continue
+        lines.append(f"  3年の投手の球種（{label} {mix['pitchers'][hand]['3']}人）: " + " / ".join(
+            f"{PITCH_LABELS.get(t, t)} {v:.0%}" for t, v in holding.items()))
+        lines.append("    変化球の数 " + " / ".join(f"{band}:{count[band]:.0%}" for band in BREAKING_COUNT_BANDS[1:])
+                     + f"（平均 {count['mean']}）")
+    for hand, label in (("all", "全体"), ("R", "右投げ"), ("L", "左投げ")):
+        third = mix["fastball"].get(hand, {}).get("3")
+        if not third:
+            continue
+        main = mix["main_breaking_share"].get("all", {}).get(hand, {}).get("3")
+        lines.append(f"  3年の投手のストレートの割合（{label}）: 平均 {third['mean']}% / 下位10% {third['p10']}% / "
+                     f"上位10% {third['p90']}% / 40%未満 {third['under_40_share']:.1%} / 70%超 {third['over_70_share']:.1%}"
+                     + (f" / 一番使う変化球が変化球に占める割合 {main:.0%}" if main is not None else ""))
+    return lines
+
+
 RANK_ORDER = "SABCDE"
 
 
@@ -2203,6 +2286,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
     reputation_reports = {}
     second_year_reports = {}
     shape_reports = {}
+    pitch_reports = {}
     distribution_reports = defaultdict(dict)
     group_path = ROOT / "config" / "abilities"
     ability_groups = load_ability_growth_groups(group_path)
@@ -2309,6 +2393,7 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
             if (today.month, today.day) == (7, 1):
                 tally.add_rosters(today.year, roster_rows(state.rosters, today.year))
                 shape_reports[today.year] = roster_shapes(state.rosters, today.year)
+                pitch_reports[today.year] = pitch_mix(state.rosters, today.year)
                 if getattr(state, "reputation", None) is not None:
                     if strengths is None:
                         strengths = team_strengths(state)
@@ -2371,6 +2456,8 @@ def run_seed(seed: int, until: date, *, min_team_games: int = 1, progress=None, 
         report[year]["first_year_koshien_bench_share"] = bench_grades["1"] / sum(bench_grades.values())
     for year, shape in shape_reports.items():
         report.setdefault(year, {})["player_shape"] = shape
+    for year, mix in pitch_reports.items():
+        report.setdefault(year, {})["pitches"] = mix
     for year, starters in starter_reports.items():
         report.setdefault(year, {})["starters_by_rank"] = starters
     report[POWER_KEY] = power_summary
@@ -2777,6 +2864,8 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
                     f"{k}:{v}" for k, v in ro["s_third_main"].items()))
                 if "s_third_players" in ro:
                     lines.append(f"  3年の能力にSを1つ以上持つ選手 {ro['s_third_players']:g}人")
+        if mix := row.get("pitches"):
+            lines += format_pitch_mix(mix)
         if prefectures := row.get("prefecture_reputation"):
             lines.append("  都道府県別の評判と主力の強さ（7月1日）")
             lines += format_prefecture_reputation(prefectures, show_prefectures=year == years[0])

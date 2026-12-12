@@ -42,7 +42,7 @@ CATEGORIES = (
     (("koshien_per_game",), "甲子園"), (("local_per_game",), "地方大会"), (("koshien_starters",), "甲子園"),
     (("koshien_bench",), "甲子園"), (("tactics_koshien",), "甲子園"),
     (("koshien_bench_hands",), "選手"), (("koshien_ace_hands",), "選手"),
-    (("player_shape",), "選手"), (("starters_by_rank",), "評判"),
+    (("player_shape",), "選手"), (("pitches",), "球種"), (("starters_by_rank",), "評判"),
     (("starting_positions",), "選手"), (("fielder_pitching",), "投手"),
     (("upsets",), "番狂わせ"),
     (("dynasty",), "強豪の続き方"), (("prefecture_strength",), "強豪の続き方"), (("prefecture_correlation",), "強豪の続き方"), (("district_top",), "強豪の続き方"), (("champions",), "強豪の続き方"),
@@ -66,7 +66,7 @@ CATEGORIES = (
     (("spring_regionals",), "大会の方式"), (("autumn_regionals",), "大会の方式"),
 )
 
-CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園の公立割合", "地方大会", "甲子園", "投手", "監督", "試合", "守備", "作戦",
+CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢力の入れ替わり", "甲子園の公立割合", "地方大会", "甲子園", "投手", "球種", "監督", "試合", "守備", "作戦",
                   "采配", "打撃", "打線の厚み", "選手", "部員", "評判", "連合", "大会の方式", "その他")
 
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
@@ -193,7 +193,12 @@ LABELS = {
     "all_years": "すべての年をまとめて", "first_year": "最初の年", "last_year": "最後の年", "noise_stdev": "試合数による揺れ", "true_stdev": "真の差の見積もり", "rank_rise": "県の順位の上がり方",
     "risen_15": "15位以上上がった県", "district_top": "地区1位の強さ", "top_mean": "平均", "top_stdev": "地区の差（5年の平均の散らばり）", "yearly_stdev": "年ごとの散らばり", "public_share": "公立の割合", "dominant_4of5": "1校が5年に4回以上出た県",
     "intake_z_mean": "入部品質zの平均", "prospects_mean": "有望な新入生の平均人数",
-    "freshman_ability_mean": "新入生の主な能力の平均", "strength_mean": "強さ（overall）の平均",
+    "freshman_ability_mean": "新入生の主な能力の平均",
+    "pitches": "投手の球種（7月1日）", "holding": "持っている投手の割合", "breaking_count": "変化球の数",
+    "fastball": "ストレートの割合", "p10": "下位10%", "p90": "上位10%", "under_40_share": "40%未満",
+    "over_70_share": "70%超", "main_breaking_share": "一番使う変化球が変化球に占める割合",
+    "two_plus": "変化球2つ以上", "two_seam": "ツーシーム", "slider": "スライダー", "curve": "カーブ",
+    "fork": "フォーク", "changeup": "チェンジアップ", "sinker": "シンカー", "cutter": "カットボール", "strength_mean": "強さ（overall）の平均",
 }
 
 # 都道府県・地区ごとの内訳。Markdown の比較には出さない（CSV には出す）
@@ -268,6 +273,13 @@ def unit(path) -> str:
         return "県"
     if leaf == "change_z":
         return "z"
+    if parent == "pitches":
+        if path[1] in ("holding", "main_breaking_share") or path[1] == "breaking_count" and leaf != "mean":
+            return "割合"
+        if path[1] == "fastball" and leaf in ("mean", "p10", "p90"):
+            return "%"
+        if path[1] == "pitchers":
+            return "人"
     if (any(word in leaf for word in ("share", "success", "average", "rate", "accuracy")) or leaf in ("on_base", "pitched", "started")
             or parent in ("starter_pitches",) and leaf not in ("starts", "mean", "max", "pitches")):
         return "割合"

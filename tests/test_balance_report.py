@@ -69,6 +69,59 @@ class AbilityDistributionTests(unittest.TestCase):
         self.assertEqual(1, float(metric["値"]))
 
 
+class PitchMixTests(unittest.TestCase):
+    def test_holding_breaking_counts_and_fastball_shares_by_hand_and_grade(self):
+        from game_core.abilities import PitchAbility
+        from phase2_engine.balance_export import metric_rows
+        from phase2_engine.balance_report import pitch_mix
+
+        def pitcher(grade, throws, *pitches):
+            repertoire = tuple(PitchAbility(t, 40, 40, usage) for t, usage in pitches)
+            return SimpleNamespace(academic_year=grade, primary_position="P", throws=throws,
+                                   pitch_repertoire=repertoire)
+
+        roster = [
+            pitcher(3, "R", ("four_seam", 60), ("slider", 30), ("curve", 10)),
+            pitcher(3, "R", ("four_seam", 35), ("fork", 39), ("slider", 13), ("curve", 13)),
+            pitcher(3, "L", ("four_seam", 80), ("changeup", 20)),
+            pitcher(1, "R", ("four_seam", 75), ("slider", 25)),
+            SimpleNamespace(academic_year=3, primary_position="SS", throws="R", pitch_repertoire=()),
+        ]
+        book = SimpleNamespace(schools=lambda year: ["FAKE-A"],
+                               roster=lambda year, school: SimpleNamespace(players=roster),
+                               base_ability=lambda member: member,
+                               pitch_types=lambda: ["four_seam", "slider", "curve", "fork", "changeup"])
+        mix = pitch_mix(book, 2028)
+        self.assertEqual(2, mix["pitchers"]["R"]["3"])
+        self.assertEqual({"slider": 1.0, "curve": 1.0, "fork": 0.5, "changeup": 0.0}, mix["holding"]["R"]["3"])
+        self.assertEqual(1.0, mix["holding"]["L"]["3"]["changeup"])
+        self.assertEqual({"1": 0.0, "2": 0.5, "3": 0.5, "4+": 0.0, "mean": 2.5}, mix["breaking_count"]["R"]["3"])
+        self.assertEqual(1.0, mix["breaking_count"]["all"]["1"]["1"])
+        third = mix["fastball"]["all"]["3"]
+        self.assertAlmostEqual((60 + 35 + 80) / 3, third["mean"], places=2)
+        self.assertAlmostEqual(1 / 3, third["under_40_share"], places=3)
+        self.assertAlmostEqual(1 / 3, third["over_70_share"], places=3)
+        # ストレートの割合と一番使う変化球も、投げる腕・学年ごと
+        self.assertEqual((47.5, 0.5, 0.0), (mix["fastball"]["R"]["3"]["mean"], mix["fastball"]["R"]["3"]["under_40_share"],
+                                             mix["fastball"]["R"]["3"]["over_70_share"]))
+        self.assertEqual(80, mix["fastball"]["L"]["3"]["mean"])
+        self.assertEqual(75, mix["fastball"]["R"]["1"]["mean"])
+        # 一番使う変化球：30/40・39/65・20/20
+        main = mix["main_breaking_share"]
+        self.assertAlmostEqual((0.75 + 0.6 + 1.0) / 3, main["all"]["all"]["3"], places=3)
+        self.assertAlmostEqual((0.75 + 0.6) / 2, main["all"]["R"]["3"], places=3)
+        self.assertEqual(1.0, main["all"]["L"]["3"])
+        self.assertAlmostEqual((0.75 + 0.6) / 2, main["two_plus"]["R"]["3"], places=3)
+        self.assertNotIn("L", main["two_plus"])
+        rows = metric_rows({7: {2028: {"pitches": mix}}})
+        metric = next(row for row in rows if row["指標"] == "pitches.holding.R.3.fork")
+        self.assertEqual(("球種", "割合", 0.5), (metric["区分"], metric["単位"], float(metric["値"])))
+        metric = next(row for row in rows if row["指標"] == "pitches.fastball.L.3.mean")
+        self.assertEqual(("%", 80.0), (metric["単位"], float(metric["値"])))
+        metric = next(row for row in rows if row["指標"] == "pitches.main_breaking_share.all.R.3")
+        self.assertEqual("割合", metric["単位"])
+
+
 class PlayerShapeTests(unittest.TestCase):
     def test_standouts_require_the_other_abilities_to_average_at_most_zero(self):
         from phase2_engine.balance_report import third_year_shapes
