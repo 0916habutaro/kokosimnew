@@ -54,12 +54,8 @@ function svgEl(tag, attrs = {}, text) {
   return node;
 }
 
-function dotDate(iso) {
-  return iso ? iso.replaceAll("-", ".") : "";
-}
-
 // 画面の中の日付はこの関数だけで作る。「8月11日（火）」、年をまたぐ表（監督の在任・大会実績）は
-// year で「2026年8月11日」。today なら今日の日付を「今日」と書く。上の帯の大きな日付は dotDate
+// year で「2026年8月11日」。today なら今日の日付を「今日」と書く
 function fmtDate(iso, { year = false, today = false, weekday = true } = {}) {
   if (!iso) return "";
   if (today && state.header && iso === state.header.date) return "今日";
@@ -67,6 +63,26 @@ function fmtDate(iso, { year = false, today = false, weekday = true } = {}) {
   if (year) return `${y}年${m}月${d}日`;
   if (!weekday) return `${m}月${d}日`;
   return `${m}月${d}日（${DOW[new Date(y, m - 1, d).getDay()]}）`;
+}
+
+// 大会の季節の色（春＝紫紺、夏＝深紅、秋＝いちょう）のクラス。大会の季節（segment）か、なければ大会名から決める
+function segClass(segment, name = "") {
+  if (["spring", "summer", "autumn"].includes(segment)) return `seg-${segment}`;
+  // 「夏・秋田大会」「…選手権秋田大会」を秋にしないように、夏から先に見る
+  if (/^夏|選手権/.test(name)) return "seg-summer";
+  if (/秋季|神宮/.test(name)) return "seg-autumn";
+  return /春季|選抜/.test(name) ? "seg-spring" : "seg-winter";
+}
+const NATIONAL_NAME = /^(夏の甲子園|選抜|明治神宮)|全国高等学校野球選手権(記念)?大会$|選抜高等学校野球/;
+
+// 校名。後ろの「（愛知）」「（石川1位）」は小さく添える
+function teamParts(name) {
+  const m = /^(.+?)（([^（）]+)）$/.exec(name || "");
+  return m ? [m[1], m[2]] : [name || "", ""];
+}
+function teamHtml(name) {
+  const [school, note] = teamParts(name);
+  return `${esc(school)}${note ? `<small class="pref">${esc(note)}</small>` : ""}`;
 }
 
 function showToast(message, isError = false) {
@@ -93,21 +109,42 @@ async function call(name, ...args) {
 
 function renderHeader(header) {
   state.header = header;
-  const d = new Date(header.date);
-  $("date").textContent = dotDate(header.date);
-  $("dow").textContent = `（${DOW[d.getDay()]}）`;
-  $("date-sub").textContent = `${header.school_year}年度 ・ 今日の試合 ${header.today_match_count}試合`;
+  const [y, m, d] = header.date.split("-").map(Number);
+  $("date").textContent = `${m}月${d}日`;
+  $("dow").textContent = `（${DOW[new Date(y, m - 1, d).getDay()]}）`;
+  $("date-sub").textContent = y === header.school_year ? `${y}年度` : `${y}年 ${header.school_year}年度`;
+  $("day-count").textContent = header.today_match_count ? `${header.today_match_count}試合` : "試合なし";
+  // 帯の下の線はいまの季節の色
+  $("top").className = `top seg-${m === 12 || m < 3 ? "winter" : m < 7 ? "spring" : m < 9 ? "summer" : "autumn"}`;
+}
+
+// 昼（明るい紙面）とナイター（暗い画面）。選んだほうはセーブのフォルダに覚える（ScreenApi.set_theme）
+const THEME_ICONS = {
+  day: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>',
+  night: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/></svg>',
+};
+function applyTheme(theme) {
+  state.theme = theme === "night" ? "night" : "day";
+  document.documentElement.dataset.theme = state.theme;
+  const button = $("btn-theme");
+  button.innerHTML = THEME_ICONS[state.theme];
+  button.title = state.theme === "day" ? "ナイター表示（暗い画面）にする" : "昼の表示（明るい画面）にする";
+  button.setAttribute("aria-label", button.title);
+}
+async function toggleTheme() {
+  applyTheme(state.theme === "day" ? "night" : "day");
+  await call("set_theme", state.theme);
 }
 
 function renderMenu() {
   const menu = $("menu");
   menu.replaceChildren();
   for (const item of state.menu) {
-    if (item.id === "saves") menu.append(Object.assign(document.createElement("div"), { className: "gap" }));
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = item.label;
     button.className = item.id === state.page ? "on" : "";
+    if (item.id === state.page) button.setAttribute("aria-current", "page");
     button.disabled = state.noSession && item.id !== "saves";
     button.addEventListener("click", () => showPage(item.id));
     menu.append(button);
@@ -116,12 +153,18 @@ function renderMenu() {
 
 function showPage(page) {
   if (state.busy) return;
+  // いま開いている画面のメニューをもう一度押したら、詳細を閉じて一覧に戻る
+  if (page === state.page) {
+    if (page === "competitions") state.competitions.view = null;
+    if (page === "matches") state.matches.detail = null;
+    if (page === "schools") Object.assign(state.schools, { detail: null, player: null, coach: null });
+  }
   state.page = page;
   renderMenu();
   renderPage();
 }
 
-// ---- 画面の行き来（マウスの「戻る」「進む」ボタン） ----
+// ---- 画面の行き来（上の帯の ‹ ›、マウスの「戻る」「進む」ボタン、Alt＋←／→） ----
 
 const nav = { back: [], forward: [], current: null, restoring: false };
 
@@ -192,60 +235,111 @@ window.addEventListener("mouseup", (e) => {
   else goHistory(nav.forward, nav.back);
 });
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches?.("tr.click, .erow")) e.target.click();
   if (!e.altKey) return;
   if (e.key === "ArrowLeft") goHistory(nav.back, nav.forward);
   if (e.key === "ArrowRight") goHistory(nav.forward, nav.back);
 });
 
-function renderPage() {
+function updateHistoryButtons() {
+  $("btn-back").disabled = !nav.back.length;
+  $("btn-forward").disabled = !nav.forward.length;
+}
+
+// 画面を描く。データを読む間は前の中身を残し（真っ暗・真っ白にしない）、時間がかかるときだけ薄くして上に線を出す
+async function renderPage() {
   recordLocation();
+  updateHistoryButtons();
   const content = $("content");
-  content.replaceChildren();
-  if (state.page === "today") return renderToday(content);
-  if (state.page === "competitions") return renderCompetitions(content);
-  if (state.page === "matches") return renderMatches(content);
-  if (state.page === "schools") return renderSchools(content);
-  if (state.page === "records") return renderRecords(content);
-  if (state.page === "ability_rankings") return renderAbilityRankings(content);
-  if (state.page === "saves") return renderSaves(content);
-  const title = (state.menu.find((m) => m.id === state.page) || {}).label || "";
-  content.innerHTML = `<div class="head"><h2>${esc(title)}</h2></div>
-    <div class="scroll"><div class="empty">この画面はこれから作ります。</div></div>`;
+  const turn = renderPage.turn = (renderPage.turn || 0) + 1;
+  const before = content.firstElementChild;
+  const moved = renderPage.page !== state.page;
+  content.classList.add("loading");
+  try {
+    await drawPage(content);
+  } finally {
+    if (turn === renderPage.turn) {
+      content.classList.remove("loading");
+      // 読めなかったとき、別の画面の中身を残さない
+      if (moved && content.firstElementChild === before) {
+        content.innerHTML = '<div class="empty">この画面を表示できませんでした。もう一度メニューから開いてください。</div>';
+      }
+      renderPage.page = state.page;
+      // 押せる行はキーボードでも選べるようにする（Enter で開く）
+      content.querySelectorAll("tr.click, .erow").forEach((row) => { row.tabIndex = 0; });
+    }
+  }
+}
+
+function drawPage(content) {
+  const draw = {
+    today: renderToday, competitions: renderCompetitions, matches: renderMatches, schools: renderSchools,
+    records: renderRecords, ability_rankings: renderAbilityRankings, saves: renderSaves,
+  }[state.page];
+  return draw ? draw(content) : null;
 }
 
 // ---- 今日 ----
 
-// 試合の表。列の幅を決めておき、校名の長さでスコアの列がずれないようにする。
-// 今日の画面は2列で狭いので、校名（都道府県付き）は切らずに折り返す（wrap）
-function matchTable(rows, line, widths, wrap = false) {
-  return `<table class="list fixed${wrap ? " wrap" : ""}"><colgroup>${widths.map((w) => `<col${w ? ` style="width:${w}px"` : ""}>`).join("")}</colgroup>${rows.map((row) => line(row)).join("")}</table>`;
-}
-const MATCH_LINE_COLS = [150, 0, 80, 0];
-const MATCH_LINE_COLS_DATED = [150, 0, 80, 0, 130];
-
-// コールドで終わった試合の札（スコアの下に「7回コールド」）
-function calledTag(m) {
-  return m.called ? `<br><small class="called">${esc(m.called)}</small>` : "";
-}
-
-function matchLine(m, dated = true) {
+// 試合の1行（今日の画面・試合の一覧で共通）。勝ったほうを太く、負けたほうを薄くする。
+// label は左に添える大会名、note はコールドの列を右に取る
+function matchRow(m, { label = "", note = false, day = false } = {}) {
   const done = m.status === "completed";
-  return `<tr class="click" data-year="${m.school_year}" data-cid="${esc(m.competition_id)}" data-id="${esc(m.match_id)}">
-    <td class="muted" title="${esc(`${m.competition_name} ${m.round_name}`)}">${esc(m.competition_name)}<br><small>${esc(m.round_name)}</small></td>
-    <td style="text-align:right" class="team ${m.winner_id === m.team1_id ? "w" : ""}">${esc(m.team1_name)}</td>
-    <td class="n" style="text-align:center">${done ? `${m.team1_score ?? ""} − ${m.team2_score ?? ""}${calledTag(m)}` : "vs"}</td>
-    <td class="team ${m.winner_id === m.team2_id ? "w" : ""}">${esc(m.team2_name)}</td>
-    ${done && dated ? `<td class="muted num">${fmtDate(m.match_date, { today: true })}</td>` : ""}</tr>`;
+  const side = (n) => {
+    const name = m[`team${n}_name`];
+    const cls = done && m.winner_id ? (m.winner_id === m[`team${n}_id`] ? " win" : " lose") : "";
+    // 連合チームなど長い名前は、小さい字で2行まで
+    return `<span class="t t${n}${cls}${name.length > 13 ? " long" : ""}" title="${esc(name)}">${teamHtml(name)}</span>`;
+  };
+  const score = (n) => `<b class="${m.winner_id && m.winner_id === m[`team${n}_id`] ? "win" : ""}">${m[`team${n}_score`] ?? ""}</b>`;
+  const remark = m.called || (day && m.match_date ? fmtDate(m.match_date, { weekday: false }) : "");
+  const called = remark ? `<small class="${note ? "mn" : "mc"}">${esc(remark)}</small>` : "";
+  return `<button type="button" class="mrow${label ? ` labeled ${segClass("", m.competition_name)}` : ""}${note ? " noted" : ""}" data-year="${m.school_year}" data-cid="${esc(m.competition_id)}" data-id="${esc(m.match_id)}">
+    ${label ? `<span class="ml" title="${esc(`${m.competition_name} ${m.round_name}`)}">${esc(label)}</span>` : ""}${side(1)}
+    <span><span class="ms num">${done ? `${score(1)}<i>−</i>${score(2)}` : '<i>対</i>'}</span>${note ? "" : called}</span>${side(2)}${note ? called : ""}</button>`;
 }
-const matchLineUndated = (m) => matchLine(m, false);
+
+// 続いている同じ大会・同じ回戦の試合を1つにまとめ、見出しに大会名と回戦を1回だけ出す。
+// 1試合だけの大会は、見出しを付けずに左に大会名を添えた1行にする
+function matchGroups(rows) {
+  const groups = [];
+  for (const m of rows) {
+    const last = groups[groups.length - 1];
+    if (last && last.id === m.competition_id && last.round === m.round_name) last.rows.push(m);
+    else groups.push({ id: m.competition_id, name: m.competition_name, round: m.round_name, rows: [m] });
+  }
+  return groups.map((g) => g.rows.length === 1 ? matchRow(g.rows[0], { label: g.round.length <= 5 ? `${g.name} ${g.round}` : g.name }) : `<section class="mgroup ${segClass("", g.name)}"><h4>${esc(g.name)}<small>${esc(g.round)}</small></h4>
+    ${g.rows.map((m) => matchRow(m)).join("")}</section>`).join("");
+}
+
+function bindMatchRows(root) {
+  root.querySelectorAll(".mrow").forEach((row) => row.addEventListener("click", () =>
+    openMatch(Number(row.dataset.year), row.dataset.cid, row.dataset.id)));
+}
 
 // 直近の大きな結果。夏の地方大会の決勝（代表決定）は1行にまとめ、押すと開く
 function recentResults(rows) {
-  if (!rows.length) return '<div class="muted">最近の大きな結果はありません</div>';
+  if (!rows.length) return '<p class="muted note">決勝などの大きな試合が終わると、ここに出ます。</p>';
   const shown = rows.filter((m) => !m.qualifier_final);
   const finals = rows.filter((m) => m.qualifier_final);
-  return (shown.length ? matchTable(shown, matchLine, MATCH_LINE_COLS_DATED, true) : "")
-    + (finals.length ? `<details class="qualifier-finals"><summary>夏の地方大会の決勝（${finals.length}試合）</summary>${matchTable(finals, matchLine, MATCH_LINE_COLS_DATED, true)}</details>` : "");
+  const line = (m) => matchRow(m, { label: `${m.competition_name}${m.round_name === "決勝" ? "" : ` ${m.round_name}`}` });
+  return shown.map(line).join("")
+    + (finals.length ? `<details class="qualifier-finals"${shown.length ? "" : " open"}><summary>夏の地方大会の決勝（${finals.length}試合）</summary>${finals.map(line).join("")}</details>` : "");
+}
+
+const TODAY_COMPETITIONS = 12;
+
+// 開催中の大会。全国大会を先に、次の試合が近い順
+function activeCompetitions(rows) {
+  if (!rows.length) return '<p class="muted note">開催中の大会はありません。</p>';
+  const national = (r) => NATIONAL_NAME.test(r.short_name) ? 0 : 1;
+  const sorted = [...rows].sort((a, b) => national(a) - national(b) || (a.next_date || "9").localeCompare(b.next_date || "9"));
+  const rest = sorted.length - TODAY_COMPETITIONS;
+  return sorted.slice(0, TODAY_COMPETITIONS).map((r) => {
+    const now = r.next_date === state.header.date;
+    return `<button type="button" class="comp-row ${segClass("", r.short_name)}${national(r) ? "" : " national"}" data-open-year="${r.school_year}" data-open-id="${esc(r.competition_id)}">
+      <span title="${esc(r.name)}">${esc(r.short_name)}</span><span class="when${now ? " now" : ""}">${now ? "きょう試合" : r.next_date ? `次は${fmtDate(r.next_date)}` : ""}</span></button>`;
+  }).join("") + (rest > 0 ? `<p class="note"><button type="button" class="link" id="t-comps">ほか${rest}大会</button></p>` : "");
 }
 
 async function renderToday(content) {
@@ -254,33 +348,37 @@ async function renderToday(content) {
   renderHeader(data.header);
   const header = data.header;
   const prev = data.previous_day;
-  const competitions = header.active_competitions.slice(0, 12).map((row) =>
-    `<tr class="click" data-open-year="${row.school_year}" data-open-id="${esc(row.competition_id)}"><td title="${esc(row.name)}">${esc(row.short_name)}</td><td class="muted">${row.next_date ? "次の試合 " + fmtDate(row.next_date, { today: true }) : ""}</td></tr>`).join("");
-  content.innerHTML = `<div class="head"><h2>今日</h2><span class="muted">${fmtDate(header.date)}</span></div>
-    <div class="scroll">${headlinesPanel(data.headlines)}<div class="split">
+  const idle = `<p class="muted note">きょうは試合がありません。</p><p><button type="button" class="btn" id="t-next">次の試合日まで進める</button></p>`;
+  content.innerHTML = `<div class="scroll"><div class="today">
       <div>
-        <div class="panel"><h3>今日の全国の試合</h3><div class="big">${header.today_match_count}<small class="muted" style="font-size:16px"> 試合</small></div></div>
-        <div class="panel"><h3>注目の試合</h3>${data.featured.length
-          ? matchTable(data.featured, matchLine, MATCH_LINE_COLS, true)
-          : '<div class="muted">今日の試合はありません</div>'}</div>
-        <div class="panel"><h3>前の試合日の結果${prev.date ? `<small class="muted">　${fmtDate(prev.date)}</small>` : ""}</h3>${prev.matches.length
-          ? matchTable(prev.matches, matchLineUndated, MATCH_LINE_COLS, true)
-          : '<div class="muted">まだ試合はありません</div>'}</div>
+        ${headlinesPanel(data.headlines)}
+        <div class="split">
+          <div class="panel"><h3>きょうの注目試合<small class="muted">全国で${header.today_match_count}試合</small></h3>${data.featured.length ? matchGroups(data.featured) : idle}</div>
+          <div class="panel"><h3>前の試合日の結果${prev.date ? `<small class="muted">${fmtDate(prev.date)}</small>` : ""}</h3>${prev.matches.length
+            ? `${matchGroups(prev.matches)}<p class="note"><button type="button" class="link" id="t-day">この日の試合をすべて見る</button></p>`
+            : '<p class="muted note">まだ試合はありません。</p>'}</div>
+        </div>
       </div>
       <div>
+        <div class="panel"><h3>開催中の大会<small class="muted">${header.active_competitions.length}大会</small></h3>${activeCompetitions(header.active_competitions)}</div>
         <div class="panel"><h3>直近の大きな結果</h3>${recentResults(data.recent_results)}</div>
-        <div class="panel"><h3>開催中の大会</h3>${competitions ? `<table class="list">${competitions}</table>` : '<div class="muted">開催中の大会はありません</div>'}</div>
       </div>
     </div></div>`;
-  content.querySelectorAll("tr.click[data-id]").forEach((tr) => tr.addEventListener("click", () =>
-    openMatch(Number(tr.dataset.year), tr.dataset.cid, tr.dataset.id)));
-  content.querySelectorAll("tr.click[data-open-id]").forEach((tr) => tr.addEventListener("click", () =>
-    openCompetition(Number(tr.dataset.openYear), tr.dataset.openId)));
+  bindMatchRows(content);
+  content.querySelectorAll("[data-open-id]").forEach((row) => row.addEventListener("click", () =>
+    openCompetition(Number(row.dataset.openYear), row.dataset.openId)));
+  $("t-comps")?.addEventListener("click", () => { state.competitions.view = null; showPage("competitions"); });
+  $("t-day")?.addEventListener("click", () => {
+    Object.assign(state.matches, { date: prev.date, detail: null, competition: "" });
+    showPage("matches");
+  });
+  $("t-next")?.addEventListener("click", () => advance({ mode: "next_match_day", stop_at_big_scene: false }));
   bindHeadlines(content, data.headlines);
 }
 
 // ---- 今日の見出し ----
-// 見出しの種類 → 札の色（優勝は金、甲子園の出場は緑、記録は紫、番狂わせ・途切れは赤、ほかは灰）
+// 見出しの種類 → 札の色（優勝は金、甲子園の出場は緑、記録は紫、番狂わせ・途切れは赤、ほかは灰）。
+// いちばん上の見出しは紙面の1面のように大きく出す
 const HEADLINE_TAGS = {
   national_champion: "hl-gold", regional_champion: "hl-gold",
   first_appearance: "hl-green", long_gap: "hl-green", streak: "hl-green", qualified: "hl-green",
@@ -289,22 +387,26 @@ const HEADLINE_TAGS = {
 };
 
 function headlineRow(h, i) {
-  return `<li class="headline click" data-hl="${i}"><span class="hl-tag ${HEADLINE_TAGS[h.kind] || ""}">${esc(h.label)}</span><span class="hl-text">${esc(h.text)}</span></li>`;
+  const tag = `<span class="hl-tag ${HEADLINE_TAGS[h.kind] || ""}">${esc(h.label)}</span>`;
+  if (i) return `<button type="button" class="headline" data-hl="${i}">${tag}<span class="hl-text">${esc(h.text)}</span></button>`;
+  // 1面の見出し：本文と、「 ― 」の後ろの大会名を分ける
+  const [main, ...rest] = h.text.split(" ― ");
+  return `<button type="button" class="headline lead" data-hl="0">${tag}<span class="hl-text">${esc(main)}${rest.length ? `<small>${esc(rest.join(" ― "))}</small>` : ""}</span></button>`;
 }
 
 function headlinesPanel(data) {
   if (!data || !data.items.length) return "";
   const rest = data.items.length - data.shown;
-  return `<div class="panel headlines"><h3>今日の見出し<small class="muted">　${fmtDate(data.date)}の出来事</small></h3>
-    <ul class="headline-list">${data.items.slice(0, data.shown).map(headlineRow).join("")}</ul>
-    ${rest > 0 ? `<span class="link" id="hl-more">ほか${rest}件</span>` : ""}</div>`;
+  return `<div class="panel front"><div class="hl-date">${fmtDate(data.date)}の出来事</div>
+    <div class="headline-list">${data.items.slice(0, data.shown).map(headlineRow).join("")}</div>
+    ${rest > 0 ? `<p class="hl-more"><button type="button" class="link" id="hl-more">ほか${rest}件の見出し</button></p>` : ""}</div>`;
 }
 
 function bindHeadlines(content, data) {
   if (!data || !data.items.length) return;
   const list = content.querySelector(".headline-list");
-  const bind = () => list.querySelectorAll("li[data-hl]").forEach((li) => li.addEventListener("click", () => {
-    const t = data.items[Number(li.dataset.hl)].target;
+  const bind = () => list.querySelectorAll("[data-hl]").forEach((row) => row.addEventListener("click", () => {
+    const t = data.items[Number(row.dataset.hl)].target;
     if (t.type === "school") openSchool(t.school_id);
     else openMatch(t.school_year, t.competition_id, t.match_id);
   }));
@@ -360,7 +462,7 @@ function tileMapHtml(opts = {}) {
     const color = paint && typeof paint === "object" ? paint.bg : paint;
     const ink = paint && typeof paint === "object" ? paint.ink : "";
     const value = (opts.values || {})[t.code];
-    return `<button type="button" class="tile ${esc(t.region_id)}${t.area_id ? " split" : ""}${on ? " on" : ""}${can ? "" : " off"}"
+    return `<button type="button" class="tile ${esc(t.region_id)}${t.area_id ? " part" : ""}${on ? " on" : ""}${can ? "" : " off"}"
       style="grid-column:${t.col + 1};grid-row:${t.row + 1}${color && !on ? `;background:${esc(color)}` : ""}${ink && !on ? `;color:${esc(ink)}` : ""}"
       title="${esc(t.full_name)}" ${can ? `data-map-pref="${esc(t.code)}"` : "disabled"}>${esc(t.name)}${value !== undefined ? `<small>${esc(value)}</small>` : ""}</button>`;
   }).join("");
@@ -392,11 +494,11 @@ function pickFromMap(opts = {}) {
     dialog.onclose = () => { if (!done) { done = true; resolve(draft); } };
     const draw = () => {
       const bar = controls ? `<div class="map-controls">
-        <span class="muted">季節</span>${SEGMENTS.map(([v, label]) => `<button type="button" class="chip${(draft.segment || "") === v ? " on" : ""}" data-map-segment="${esc(v)}">${esc(label)}</button>`).join("")}
-        <span class="sep"></span><span class="muted">区分</span>${[["", "すべて"], ...LEVELS.filter(([v]) => v)].map(([v, label]) => {
+        <span class="muted">季節</span><div class="chips">${SEGMENTS.map(([v, label]) => `<button type="button" class="chip${(draft.segment || "") === v ? " on" : ""}" data-map-segment="${esc(v)}">${esc(label)}</button>`).join("")}</div>
+        <span class="muted">区分</span><div class="chips">${[["", "すべて"], ...LEVELS.filter(([v]) => v)].map(([v, label]) => {
           const can = !v || current.levels.has(v);
           return `<button type="button" class="chip${(draft.level || "") === v ? " on" : ""}" ${can ? `data-map-level="${esc(v)}"` : "disabled"}>${esc(label)}</button>`;
-        }).join("")}</div>` : "";
+        }).join("")}</div></div>` : "";
       $("map-body").innerHTML = bar + tileMapHtml(current);
       $("map-body").querySelectorAll("[data-map-pref]").forEach((b) => b.addEventListener("click", () => {
         const t = mapTile(b.dataset.mapPref);
@@ -434,8 +536,8 @@ const RECORDS_TABS = [["year", "年度別記録"], ["best8", "大会別ベスト
 function recordsTabs() {
   return `<div class="tabs">${RECORDS_TABS.map(([key, label]) =>
     `<button class="tab ${state.recordsTab === key ? "on" : ""}" data-records-tab="${key}">${label}</button>`).join("")}</div>
-    <button class="btn small csv-out" type="button" data-records-csv>CSVに出力</button>
-    <button class="btn small ai-out" type="button" data-records-ai title="ゲームの中の全年度の甲子園・神宮・地区大会の上位の記録">AI分析用に出力</button>`;
+    <button class="btn small ghost csv-out" type="button" data-records-csv>CSVに出力</button>
+    <button class="btn small ghost ai-out" type="button" data-records-ai title="ゲームの中の全年度の甲子園・神宮・地区大会の上位の記録">AI分析用に出力</button>`;
 }
 
 function bindRecordsTabs(content) {
@@ -472,11 +574,20 @@ async function exportAi(scope, params) {
 
 // 表ごとに { title: 枠の見出し, rows: [[マスの文字, ...], ...] }
 function recordsCsvSections(content) {
-  return [...content.querySelectorAll(".scroll table")].map((table) => {
+  // 年度別記録の全国大会の枠は表ではないので、成績の札と学校の並びを行にする
+  const nationals = [...content.querySelectorAll(".nationals .panel")].map((panel) => {
+    const champ = panel.querySelector(".national-champ");
+    const rest = [...panel.querySelectorAll(".national-rest > *")];
+    const rows = champ ? [["優勝", csvParts(champ).replace(/^優勝 /, "")]] : [];
+    for (let i = 0; i < rest.length; i += 2) rows.push([csvParts(rest[i]), [...rest[i + 1].children].map(csvParts).join(" / ")]);
+    return { title: csvParts(panel.querySelector("h3")), rows };
+  });
+  const tables = [...content.querySelectorAll(".scroll table")].map((table) => {
     const head = table.closest(".panel")?.querySelector("h3") || content.querySelector(".record-caption h3");
     const rows = [...table.rows].map((tr) => [...tr.cells].map(csvCellText));
     return { title: head ? csvParts(head) : "", rows };
-  }).filter((section) => section.rows.length);
+  });
+  return [...nationals, ...tables].filter((section) => section.rows.length);
 }
 
 // 1マスの文字。1マスに複数校（ベスト8の枠・出場校）は「 / 」で区切り、校名・県名・札などは空白で区切る
@@ -498,10 +609,10 @@ function csvParts(el) {
   return parts.join(" ");
 }
 
-// 成績の札。学校一覧の最高成績の札と同じ決まり（優勝は金、準優勝は銀、ベスト4は緑）
+// 成績の札（優勝は金、準優勝は銀、ベスト4と勝ち残りは緑）
 const FINISH_CLASS = { "優勝": "b-top", "準優勝": "b-silver", "ベスト4": "b-mid" };
 function finishBadge(finish, label = finish) {
-  return finish ? `<span class="badge ${FINISH_CLASS[finish] || ""}">${esc(label)}</span>` : "";
+  return finish ? `<span class="badge ${FINISH_CLASS[finish] || (/勝ち残り/.test(finish) ? "active" : "")}">${esc(label)}</span>` : "";
 }
 // 大会の状態の札（大会の一覧と同じ色）
 const RECORD_STATUS_CLASS = { "完了": "completed", "進行中": "active" };
@@ -626,7 +737,7 @@ async function renderBest8(content) {
   let table = "";
   if (data.rows.length) table = entrants ? entrantsTable(data) : best8Table(data);
   content.innerHTML = `<div class="head"><h2>記録</h2>${recordsTabs()}</div>
-    <div class="best8-filters">
+    <div class="filters">
       ${select("segment", "季節", SEGMENTS)}
       ${select("level", "区分", [["", "すべて"], ...o.level])}
       ${select("region", "地域", [["", "すべて"], ...o.region], o.disabled.region)}
@@ -755,7 +866,7 @@ async function renderPlayerRecords(content) {
   const batting = data.categories.filter((c) => c.kind === "batting").map(leaderTable).join("");
   const pitching = data.categories.filter((c) => c.kind === "pitching").map(leaderTable).join("");
   content.innerHTML = `<div class="head"><h2>記録</h2>${recordsTabs()}</div>
-    <div class="best8-filters">
+    <div class="filters">
       <label>年度<select id="rp-year">${data.years.map(([y, text]) => opt(y, text, f.year)).join("")}</select></label>
       <label>大会<select id="rp-competition_id">${opt("", f.year === "all" ? "公式戦すべて" : "その年度の公式戦すべて", f.competition_id)}${groups}</select></label>
       <label>地域<select id="rp-region">${opt("", "すべて", f.region)}${data.regions.map(([id, name]) => opt(id, name, f.region)).join("")}</select></label>
@@ -763,8 +874,8 @@ async function renderPlayerRecords(content) {
       <button class="btn small" type="button" id="rp-map">地図から選ぶ</button>
       <label>学年<select id="rp-grade">${[["", "すべて"], [1, "1年"], [2, "2年"], [3, "3年"]].map(([g, text]) => opt(g, text, f.grade)).join("")}</select></label>
       <span class="sep"></span>
-      <button class="chip ${view === "leaders" ? "on" : ""}" data-rp-view="leaders">部門の上位</button>
-      <button class="chip ${view === "feats" ? "on" : ""}" data-rp-view="feats">達成の記録</button>
+      <div class="chips"><button class="chip ${view === "leaders" ? "on" : ""}" data-rp-view="leaders">部門の上位</button>
+      <button class="chip ${view === "feats" ? "on" : ""}" data-rp-view="feats">達成の記録</button></div>
     </div>
     <div class="scroll">
       ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は打席がチームの試合数×${rule.plate_appearances}以上、防御率は投球回がチームの試合数×${rule.innings}以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
@@ -801,12 +912,12 @@ async function renderPlayerRecords(content) {
 
 // ---- 記録：ランキング ----
 
-// 勢力図の色：1系統（青）の濃さ5段階。薄い段は黒い文字、濃い段は白い文字。値のない県は灰色
+// 勢力図の色：1系統（緑）の濃さ5段階。薄い段は黒い文字、濃い段は白い文字。値のない県は地の色
 const RANK_COLORS = [
-  { bg: "#d6e6f5", ink: "#10161d" }, { bg: "#9cc3e8", ink: "#10161d" }, { bg: "#5e9bd6", ink: "#10161d" },
-  { bg: "#2f6fb3", ink: "#ffffff" }, { bg: "#1b4377", ink: "#ffffff" },
+  { bg: "#dcebdf", ink: "#10181a" }, { bg: "#a8d2b6", ink: "#10181a" }, { bg: "#66ae87", ink: "#10181a" },
+  { bg: "#2a7f57", ink: "#ffffff" }, { bg: "#0f4a32", ink: "#ffffff" },
 ];
-const RANK_EMPTY = { bg: "#3a4652", ink: "#9aa8b4" };
+const RANK_EMPTY = { bg: "var(--line2)", ink: "var(--faint)" };
 const RANK_KINDS = [["koshien", "夏＋選抜"], ["summer", "夏の甲子園"], ["spring", "選抜"]];
 const RANK_METRICS = [["appearances", "出場"], ["wins", "勝利"], ["rate", "勝率"], ["championships", "優勝"]];
 // 学校別の列：[キー, 見出し, 小さな添え書き]。キーは「種類.項目」か大会の優勝（ゲームだけ）
@@ -820,7 +931,7 @@ const SPLIT_NOTE = "北海道・東京は夏の甲子園の代表区分（北北
 
 // 勢力図の欄の甲子園の種類・地図の色のボタン（上の絞り込みと同じ値を動かす）
 function rankChips(key, items, value) {
-  return items.map(([v, label]) => `<button type="button" class="chip${v === value ? " on" : ""}" data-rk-${key}="${esc(v)}">${esc(label)}</button>`).join("");
+  return `<div class="chips">${items.map(([v, label]) => `<button type="button" class="chip${v === value ? " on" : ""}" data-rk-${key}="${esc(v)}">${esc(label)}</button>`).join("")}</div>`;
 }
 
 function rankRate(v) {
@@ -902,7 +1013,7 @@ function matchupBody(mu) {
     }
   }
   const map = `<div class="panel rank-map"><h3>${sel ? `${esc(sel.name)}から見た相手の地域` : "地域ごとの勝敗（色は勝率）"}</h3>
-    ${tileMapHtml({ colors, values, tile: sel ? sel.area : "" })}
+    ${tileMapHtml({ colors, values, tile: sel ? sel.area : "", legend: "" })}
     <p class="muted record-note">${sel ? "緑は勝ち越し、赤は負け越し、黄は五分。もう一度押すと選択を外します。" : "マスを押すと、その地域の対戦成績を出します。"}</p></div>`;
   if (!sel) {
     return `<div class="rank-split"><table class="list zebra rankings matchups"><thead><tr><th>地域</th><th class="n">勝</th><th class="n">敗</th><th class="n">勝率</th>
@@ -975,17 +1086,16 @@ async function renderRankings(content) {
             return `<td class="n">${k.endsWith(".rate") ? rankRate(v) : v}</td>`;
           }).join("")}</tr>`).join("")}</tbody></table>
       <div class="panel rank-map"><h3>勢力図（${esc(RANK_KINDS.find(([k]) => k === kind)[1])}の${esc(RANK_METRICS.find(([k]) => k === f.metric)[1])}）</h3>
-        <div class="map-controls">${rankChips("kind", RANK_KINDS, kind)}<span class="sep"></span>${rankChips("metric", RANK_METRICS, f.metric)}</div>
+        <div class="map-controls">${rankChips("kind", RANK_KINDS, kind)}${rankChips("metric", RANK_METRICS, f.metric)}</div>
         ${tileMapHtml({ colors, values, legend: rankMapLegend(data.map, f.metric) })}
         <p class="muted record-note">マスを押すと、その都道府県の学校別に移ります。${SPLIT_NOTE}</p></div></div>`;
   }
   content.innerHTML = `<div class="head"><h2>記録</h2>${recordsTabs()}</div>
-    <div class="best8-filters">
-      <button class="chip ${schoolsView ? "on" : ""}" data-rk-view="schools">学校別</button>
-      <button class="chip ${schoolsView ? "" : "on"}" data-rk-view="prefectures">都道府県別</button>
-      ${schoolsView ? "" : `<span class="sep"></span>
-        <button class="chip ${matchupView ? "" : "on"}" data-rk-pview="totals">通算</button>
-        <button class="chip ${matchupView ? "on" : ""}" data-rk-pview="matchups">対戦成績</button>`}
+    <div class="filters">
+      <div class="chips"><button class="chip ${schoolsView ? "on" : ""}" data-rk-view="schools">学校別</button>
+      <button class="chip ${schoolsView ? "" : "on"}" data-rk-view="prefectures">都道府県別</button></div>
+      ${schoolsView ? "" : `<div class="chips"><button class="chip ${matchupView ? "" : "on"}" data-rk-pview="totals">通算</button>
+        <button class="chip ${matchupView ? "on" : ""}" data-rk-pview="matchups">対戦成績</button></div>`}
       <span class="sep"></span>
       ${select("kind", "甲子園", RANK_KINDS)}
       ${select("period", "期間", data.periods)}
@@ -1068,8 +1178,12 @@ const AR_PLAYER_VIEWS = [["overall", "総合"], ["position", "守備位置ごと
 const AR_GRADES = [[0, "全学年"], [1, "1年"], [2, "2年"], [3, "3年"]];
 const AR_SORTS = [["overall", "総合"], ["batting", "打撃"], ["pitching", "投手"], ["defense", "守備"], ["running", "走力"]];
 
+function reputationRank(rank) {
+  return rank ? `<span class="rank r-${esc(rank)}">${esc(rank)}</span>` : '<span class="muted">−</span>';
+}
+
 function arAbility(value, strong) {
-  return `<td class="n${strong ? " strong" : ""}">${rankHtml(value)} <span class="muted">${value}</span></td>`;
+  return `<td class="n${strong ? " strong" : ""}">${rankHtml(value)} <span class="muted">${value.toFixed(1)}</span></td>`;
 }
 
 function arMore(shown, total, unit = "校") {
@@ -1084,14 +1198,14 @@ function arTeamTable(data, rows, inPrefecture) {
     <th>学校</th><th>都道府県</th><th>評判</th>${head}</tr></thead>
     <tbody>${rows.map((r) => `<tr><td class="n">${r.place}</td>${inPrefecture ? `<td class="n muted">${r.national_place}</td>` : ""}
       <td><span class="link" data-school="${esc(r.school_id)}">${esc(r.name)}</span></td><td>${esc(r.prefecture)}</td>
-      <td>${esc(r.reputation)}</td>${AR_SORTS.map(([k]) => arAbility(r.abilities[k], f.sort_key === k)).join("")}</tr>`).join("")}</tbody></table>`;
+      <td>${reputationRank(r.reputation)}</td>${AR_SORTS.map(([k]) => arAbility(r.abilities[k], f.sort_key === k)).join("")}</tr>`).join("")}</tbody></table>`;
 }
 
 function arGapTable(title, part, note) {
   return `<div class="panel"><h3>${esc(title)}</h3><p class="muted record-note">${esc(note)}</p>
-    ${part.rows.length ? `<table class="list zebra rankings"><thead><tr><th>学校</th><th>都道府県</th><th>評判</th><th class="n">評判の順位</th><th>総合</th><th class="n">総合の順位</th><th class="n">差</th></tr></thead>
+    ${part.rows.length ? `<table class="list zebra rankings"><thead><tr><th>学校</th><th>都道府県</th><th>評判</th><th class="n">評判の順位</th><th class="n">総合</th><th class="n">総合の順位</th><th class="n">差</th></tr></thead>
     <tbody>${part.rows.map((r) => `<tr><td><span class="link" data-school="${esc(r.school_id)}">${esc(r.name)}</span></td><td>${esc(r.prefecture)}</td>
-      <td>${esc(r.reputation)}</td><td class="n">${r.reputation_place}</td><td class="n">${rankHtml(r.overall)} <span class="muted">${r.overall}</span></td>
+      <td>${reputationRank(r.reputation)}</td><td class="n">${r.reputation_place}</td><td class="n">${rankHtml(r.overall)} <span class="muted">${r.overall.toFixed(1)}</span></td>
       <td class="n">${r.overall_place}</td><td class="n strong">${r.gap}</td></tr>`).join("")}</tbody></table>` : '<p class="muted empty-hint">当てはまる学校はありません。</p>'}
     ${arMore(part.rows.length, part.total)}</div>`;
 }
@@ -1144,20 +1258,20 @@ async function renderAbilityRankings(content) {
   let bar = "", body;
   if (!teams) {
     const pview = f.player_view;
-    bar = `<span class="sep"></span>${AR_PLAYER_VIEWS.map(([k, label]) => `<button class="chip ${pview === k ? "on" : ""}" data-ar-pview="${k}">${label}</button>`).join("")}`;
-    if (pview === "overall") bar += `<span class="sep"></span>${select("kind", "種類", [["batter", "野手"], ["pitcher", "投手"]])}`;
-    if (pview === "position") bar += `<span class="sep"></span>${select("position", "守備位置", data.positions || [])}`;
-    bar += `<span class="sep"></span>${select("grade", "学年", AR_GRADES)}`;
+    bar = `<div class="chips">${AR_PLAYER_VIEWS.map(([k, label]) => `<button class="chip ${pview === k ? "on" : ""}" data-ar-pview="${k}">${label}</button>`).join("")}</div>`;
+    if (pview === "overall") bar += `${select("kind", "種類", [["batter", "野手"], ["pitcher", "投手"]])}`;
+    if (pview === "position") bar += `${select("position", "守備位置", data.positions || [])}`;
+    bar += `${select("grade", "学年", AR_GRADES)}`;
     body = data.status === "unavailable" ? '<div class="empty">部員のデータがありません。</div>'
       : data.status === "computing" ? '<div class="empty">能力を計算中です…</div>' : arPlayers(data);
   } else {
-    bar = `<span class="sep"></span>${AR_TEAM_VIEWS.map(([k, label]) => `<button class="chip ${view === k ? "on" : ""}" data-ar-tview="${k}">${label}</button>`).join("")}`;
+    bar = `<div class="chips">${AR_TEAM_VIEWS.map(([k, label]) => `<button class="chip ${view === k ? "on" : ""}" data-ar-tview="${k}">${label}</button>`).join("")}</div>`;
     if (["overall", "gap"].includes(view)) {
-      bar += `<span class="sep"></span>${select("region", "地区", [["", "すべて"], ...data.regions])}
+      bar += `${select("region", "地区", [["", "すべて"], ...data.regions])}
         ${select("prefecture", "都道府県", [["", "すべて"], ...data.prefectures])}`;
     }
     if (view === "competition" && data.competitions) {
-      bar += `<span class="sep"></span>${select("competition_id", "大会", data.competitions.map((c) => [c.competition_id, c.name + (c.decided ? "" : "（未定）")]))}`;
+      bar += `${select("competition_id", "大会", data.competitions.map((c) => [c.competition_id, c.name + (c.decided ? "" : "（未定）")]))}`;
     }
     if (data.status === "unavailable") {
       body = '<div class="empty">部員のデータがありません。</div>';
@@ -1181,7 +1295,7 @@ async function renderAbilityRankings(content) {
         <div class="rank-split"><table class="list zebra rankings"><thead><tr><th class="n">順位</th><th>都道府県</th><th class="n">平均</th><th>1位の学校</th><th class="n">総合</th></tr></thead>
         <tbody>${data.strength.map((r) => `<tr><td class="n">${r.place}</td><td><span class="link" data-ar-pref="${esc(r.prefecture_code)}">${esc(r.prefecture)}</span></td>
           <td class="n strong">${r.average.toFixed(1)}</td><td><span class="link" data-school="${esc(r.top_school_id)}">${esc(r.top_school_name)}</span></td>
-          <td class="n">${rankHtml(r.top_overall)} <span class="muted">${r.top_overall}</span></td></tr>`).join("")}</tbody></table>
+          <td class="n">${rankHtml(r.top_overall)} <span class="muted">${r.top_overall.toFixed(1)}</span></td></tr>`).join("")}</tbody></table>
         <div class="panel rank-map"><h3>都道府県の強さ</h3>${tileMapHtml({ colors, values, legend })}</div></div>`;
     } else {
       body = !data.competitions.length ? '<div class="empty">今年度の全国大会がありません。</div>'
@@ -1190,11 +1304,10 @@ async function renderAbilityRankings(content) {
           ${arTeamTable(data, data.rows, false)}${arMore(data.rows.length, data.total)}`;
     }
   }
-  content.innerHTML = `<div class="head"><h2>能力ランキング</h2></div>
-    <div class="best8-filters">
-      <button class="chip ${teams ? "on" : ""}" data-ar-view="teams">チーム</button>
-      <button class="chip ${teams ? "" : "on"}" data-ar-view="players">選手</button>${bar}
-    </div>
+  content.innerHTML = `<div class="head"><h2>能力ランキング</h2>
+      <div class="tabs"><button class="tab ${teams ? "on" : ""}" data-ar-view="teams">チーム</button>
+      <button class="tab ${teams ? "" : "on"}" data-ar-view="players">選手</button></div></div>
+    <div class="filters">${bar}</div>
     <div class="scroll">${body}</div>`;
   const change = (patch) => { Object.assign(state.abilityRankings, patch, { limit: 0 }); renderPage(); };
   content.querySelectorAll("[data-ar-view]").forEach((b) => b.addEventListener("click", () => change({ view: b.dataset.arView })));
@@ -1233,27 +1346,39 @@ async function renderRecords(content) {
   if (!data) return;
   state.recordsYear = data.school_year;
   refreshLocation();
-  const school = (e) => `<span class="link" data-school="${esc(e.school_id)}">${esc(e.name)}</span><span class="muted">（${esc(e.prefecture)}）</span>${basisTag(e.basis_label)}`
-    + (e.championship_count ? `<span class="muted">　${e.championship_count.total}回目の優勝${breakdown(e.championship_count)}</span>` : "");
-  // 「12回目」と内訳（実際の記録＋ゲーム内）
-  const breakdown = (c) => c.actual ? `（実際${c.actual}＋ゲーム${c.game}）` : "";
-  const nth = (c) => c ? `<span class="num">${c.total}回目</span><span class="muted">${breakdown(c)}</span>` : "";
-  const nationals = data.nationals.map((n) => `<div class="panel"><h3>${esc(n.competition_name)}${n.started && !n.finished ? '　<span class="badge active">開催中</span>' : ""}</h3>
-    ${n.played ? `<table class="list">${BEST8_COLUMNS.map(([f, label]) => `<tr><td style="width:100px">${finishBadge(f, label)}</td>
-      <td>${(n.groups[f] || []).map(school).join("　") || '<span class="muted">−</span>'}</td></tr>`).join("")}</table>`
-      : `<div class="muted">${n.started ? "始まったばかりです" : "まだ行われていません"}</div>`}</div>`).join("");
-  const reps = data.representatives.map((r) => `<tr><td>${esc(r.area)}</td>
-    <td>${r.school_id ? `<span class="link" data-school="${esc(r.school_id)}">${esc(r.name)}</span>` : '<span class="muted">未定</span>'}</td>
-    <td>${nth(r.appearance)}</td>
+  const pref = (name) => esc((name || "").replace(/[都府県]$/, ""));
+  const school = (e) => `<span class="s"><span class="link" data-school="${esc(e.school_id)}">${esc(e.name)}</span><small class="pref">${pref(e.prefecture)}</small>${basisTag(e.basis_label)}</span>`;
+  // 「12回目」と内訳（実際の記録＋ゲーム内）。代表に決まってまだ試合をしていない学校は、
+  // これから出る1回を足す（今日の見出しの「〇回目の夏の甲子園へ」と同じ数え方）
+  const breakdown = (c) => c.actual ? `実際${c.actual}＋ゲーム${c.game}` : "";
+  const nth = (c, played) => {
+    if (!c) return "";
+    const count = played ? c : { total: c.total + 1, actual: c.actual, game: c.game + 1 };
+    if (count.total === 1) return '<span class="num first">初出場</span>';
+    return `<span class="num">${count.total}回目</span>${count.actual ? `<small class="pref breakdown">${breakdown(count)}</small>` : ""}`;
+  };
+  const nationals = data.nationals.map((n) => {
+    const champ = (n.groups["優勝"] || [])[0];
+    const rest = BEST8_COLUMNS.filter(([f]) => f !== "優勝" && (n.groups[f] || []).length)
+      .map(([f, label]) => `<span>${finishBadge(f, label)}</span><div>${n.groups[f].map(school).join("")}</div>`).join("");
+    return `<div class="panel ${segClass("", n.competition_name)}"><h3>${esc(n.competition_name)}${n.started && !n.finished ? '<span class="badge active">開催中</span>' : ""}</h3>
+      ${champ ? `<div class="national-champ"><span class="badge b-top">優勝</span><span class="link" data-school="${esc(champ.school_id)}">${esc(champ.name)}</span><span class="muted">${pref(champ.prefecture)}</span>${basisTag(champ.basis_label)}
+        ${champ.championship_count ? `<span class="muted" title="${breakdown(champ.championship_count)}">${champ.championship_count.total === 1 ? "初優勝" : `${champ.championship_count.total}回目の優勝`}</span>` : ""}</div>` : ""}
+      ${rest ? `<div class="national-rest">${rest}</div>` : ""}
+      ${champ || rest ? "" : `<p class="muted note">${n.started ? "ベスト8が決まると、ここに出ます。" : "まだ行われていません。"}</p>`}</div>`;
+  }).join("");
+  const reps = data.representatives.map((r) => `<tr><td>${esc(r.area.replace(/大会$/, ""))}</td>
+    <td>${r.school_id ? `<span class="link strong" data-school="${esc(r.school_id)}">${esc(r.name)}</span>` : '<span class="muted">未定</span>'}</td>
+    <td>${nth(r.appearance, r.koshien)}</td>
     <td>${finishBadge(r.koshien)}</td></tr>`).join("");
-  const senbatsu = data.senbatsu.map((r) => `<tr><td>${esc(r.prefecture)}</td><td><span class="link" data-school="${esc(r.school_id)}">${esc(r.name)}</span>${basisTag(r.basis_label)}</td><td>${nth(r.appearance)}</td><td>${finishBadge(r.finish)}</td></tr>`).join("");
+  const senbatsu = data.senbatsu.map((r) => `<tr><td>${pref(r.prefecture)}</td><td><span class="link strong" data-school="${esc(r.school_id)}">${esc(r.name)}</span>${basisTag(r.basis_label)}</td><td>${nth(r.appearance, r.finish)}</td><td>${finishBadge(r.finish)}</td></tr>`).join("");
   content.innerHTML = `<div class="head"><h2>記録</h2>${recordsTabs()}
-      <select id="r-year">${data.years.map((y) => `<option value="${y}" ${y === data.school_year ? "selected" : ""}>${y}年度</option>`).join("")}</select></div>
+      <select id="r-year" aria-label="年度">${data.years.map((y) => `<option value="${y}" ${y === data.school_year ? "selected" : ""}>${y}年度</option>`).join("")}</select></div>
     <div class="scroll">
       <div class="nationals">${nationals}</div>
       <div class="split">
         <div class="panel"><h3>夏の代表校</h3><table class="list"><tr><th>地区</th><th>代表校</th><th>出場</th><th>甲子園</th></tr>${reps}</table></div>
-        <div class="panel"><h3>選抜の出場校</h3>${senbatsu ? `<table class="list"><tr><th>都道府県</th><th>学校</th><th>出場</th><th>成績</th></tr>${senbatsu}</table>` : '<div class="muted">まだ選ばれていません</div>'}</div>
+        <div class="panel"><h3>選抜の出場校</h3>${senbatsu ? `<table class="list"><tr><th>都道府県</th><th>学校</th><th>出場</th><th>成績</th></tr>${senbatsu}</table>` : '<p class="muted note">秋の大会の結果から選ばれると、ここに出ます。</p>'}</div>
       </div>
     </div>`;
   bindRecordsTabs(content);
@@ -1262,6 +1387,10 @@ async function renderRecords(content) {
 }
 
 // ---- 大会：一覧 → トーナメント表 ----
+
+const chipGroup = (items, key, value) => `<div class="chips" role="group">${items.map(([v, label]) =>
+  `<button type="button" class="chip${v === value ? " on" : ""}" data-key="${key}" data-value="${v}" aria-pressed="${v === value}">${label}</button>`).join("")}</div>`;
+const COMPETITION_GROUPS = [["active", "開催中"], ["upcoming", "これから"], ["completed", "終了"]];
 
 async function renderCompetitions(content) {
   const view = state.competitions.view;
@@ -1277,27 +1406,35 @@ async function renderCompetitions(content) {
     if (!data) return;
   }
   const years = data.school_years.map((y) => `<option value="${y}" ${String(y) === f.year ? "selected" : ""}>${y}年度</option>`).join("");
-  const tabs = (items, key) => items.map(([value, label]) =>
-    `<button class="tab ${f[key] === value ? "on" : ""}" data-key="${key}" data-value="${value}">${label}</button>`).join("");
   const rows = data.competitions.filter((c) =>
     String(c.school_year) === f.year && (!f.segment || c.segment === f.segment) && (!f.level || c.level === f.level)
     && (!f.pref || c.prefectures.includes(f.pref)));
   const prefOptions = (state.tileMap ? state.tileMap.prefectures : []).map(([code, name]) => `<option value="${code}" ${code === f.pref ? "selected" : ""}>${esc(name)}</option>`).join("");
+  // 期間は1年度（4月〜3月）の帯で出す。今日の位置に赤い線
+  const first = Date.UTC(Number(f.year), 3, 1), days = (Date.UTC(Number(f.year) + 1, 3, 1) - first) / 864e5;
+  const at = (iso) => Math.max(0, Math.min(100, ((Date.parse(iso) - first) / 864e5) / days * 100));
+  const today = String(state.header.school_year) === f.year ? at(state.header.date) : null;
+  const now = today === null ? "" : `<i class="now" style="left:${today.toFixed(2)}%"></i>`;
+  const shortDate = (iso) => iso ? iso.slice(5).split("-").map(Number).join("/") : "";
+  const known = new Set(COMPETITION_GROUPS.map(([k]) => k));
+  const line = (c) => `<tr class="click ${segClass(c.segment)}${c.level === "national" ? " national" : ""}" data-year="${c.school_year}" data-id="${esc(c.competition_id)}">
+        <td class="name" title="${esc(c.name)}">${esc(c.short_name)}</td><td class="muted">${esc(c.level_label)}</td>
+        <td class="dates">${c.start_date ? `${shortDate(c.start_date)} 〜 ${shortDate(c.end_date)}` : ""}</td>
+        <td class="track" title="${fmtDate(c.start_date)} 〜 ${fmtDate(c.end_date)}">${c.start_date ? `<span class="bar ${known.has(c.status) ? c.status : "upcoming"}" style="left:${at(c.start_date).toFixed(2)}%;width:${(at(c.end_date) - at(c.start_date) + 100 / days).toFixed(2)}%"></span>` : ""}${now}</td>
+        <td class="champ">${esc(c.champion_name)}</td></tr>`;
+  const groups = [...COMPETITION_GROUPS, ["", "ほか"]].map(([key, label]) => {
+    const items = rows.filter((c) => key ? c.status === key : !known.has(c.status));
+    return items.length ? `<tr class="group"><td colspan="5">${label} <span class="muted num">${items.length}大会</span></td></tr>${items.map(line).join("")}` : "";
+  }).join("");
   content.innerHTML = `<div class="head"><h2>大会</h2>
-      <select id="c-year">${years}</select>
-      <div class="tabs">${tabs(SEGMENTS, "segment")}</div>
-      <div class="tabs">${tabs(LEVELS, "level")}</div>
-      <select id="c-pref" title="都道府県の大会と、その都道府県が出る地区大会"><option value="">都道府県すべて</option>${prefOptions}</select>
+      <select id="c-year" aria-label="年度">${years}</select>
+      ${chipGroup(SEGMENTS, "segment", f.segment)}${chipGroup(LEVELS, "level", f.level)}
+      <select id="c-pref" title="都道府県の大会と、その都道府県が出る地区大会"><option value="">すべての都道府県</option>${prefOptions}</select>
       <button class="btn small" type="button" id="c-map">地図から選ぶ</button>
-      <div class="spacer"></div><span class="muted num">${rows.length} 大会</span></div>
-    <div class="scroll"><table class="list">
-      <tr><th>大会</th><th>季節</th><th>区分</th><th>期間</th><th>状態</th><th>優勝</th></tr>
-      ${rows.map((c) => `<tr class="click" data-year="${c.school_year}" data-id="${esc(c.competition_id)}">
-        <td title="${esc(c.name)}">${esc(c.short_name)}</td><td>${esc(c.segment_label)}</td><td>${esc(c.level_label)}</td>
-        <td>${fmtDate(c.start_date)} 〜 ${fmtDate(c.end_date)}</td>
-        <td><span class="badge ${c.status}">${esc(c.status_label)}</span></td>
-        <td class="${c.champion_name ? "w" : ""}">${esc(c.champion_name)}</td></tr>`).join("")}
-    </table></div>`;
+      <div class="spacer"></div><span class="muted num">${rows.length}大会</span></div>
+    <div class="scroll"><div class="gantt"><table class="list"><colgroup><col style="width:200px"><col style="width:76px"><col style="width:112px"><col><col style="width:170px"></colgroup>
+      <thead><tr><th>大会</th><th>区分</th><th>期間</th><th class="axis"><div class="months">${[4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3].map((m) => `<span>${m}月</span>`).join("")}</div>${today === null ? "" : `<b class="now" style="left:${today.toFixed(2)}%">今日</b>`}</th><th>優勝</th></tr></thead>
+      <tbody>${groups || '<tr><td colspan="5" class="empty">条件に合う大会はありません。</td></tr>'}</tbody></table></div></div>`;
   $("c-year").addEventListener("change", (e) => { f.year = e.target.value; renderPage(); });
   $("c-pref").addEventListener("change", (e) => { f.pref = e.target.value; renderPage(); });
   $("c-map").addEventListener("click", async () => {
@@ -1306,7 +1443,7 @@ async function renderCompetitions(content) {
     f.pref = picked.prefecture;
     renderPage();
   });
-  content.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
+  content.querySelectorAll(".chip").forEach((b) => b.addEventListener("click", () => {
     f[b.dataset.key] = b.dataset.value;
     renderPage();
   }));
@@ -1326,19 +1463,18 @@ async function renderBracketPage(content, view) {
   }
   state.bracket = data;
   const c = data.competition;
+  const tab = view.tab === "entrants" ? "entrants" : "bracket";
   content.innerHTML = `<div class="head">
       <button class="btn small" id="b-back">← 大会の一覧</button>
-      <h2>${esc(c.name)}</h2><span class="badge ${c.status}">${esc(c.status_label)}</span>
-      ${data.main || data.other_matches.length ? `<button class="btn small" id="b-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、出場校・試合・個人成績などをフォルダに書き出します">AI分析用に出力</button>` : ""}
+      <h2 title="${esc(c.name)}">${esc(c.name)}</h2>${c.status === "completed" ? (c.champion_id ? `<span class="head-champ"><span class="badge b-top">優勝</span> ${teamHtml(data.names[c.champion_id] || c.champion_name)}</span>` : "") : `<span class="badge ${c.status}">${esc(c.status_label)}</span>`}
       ${data.entrants.length ? `<div class="tabs">${[["bracket", "トーナメント表"], ["entrants", "出場校一覧"]].map(([key, label]) =>
-        `<button class="tab ${(view.tab || "bracket") === key ? "on" : ""}" data-btab="${key}">${label}</button>`).join("")}</div>` : ""}
+        `<button class="tab ${tab === key ? "on" : ""}" data-btab="${key}">${label}</button>`).join("")}</div>` : ""}
       <div class="spacer"></div>
-      ${view.tab !== "entrants" && data.main ? `<span class="muted bracket-hint">試合（交点）を押すとスコア、校名を押すと勝ち上がり${
-        data.main.rows.some((row) => row.seed) ? "　校名の前の①②…はシード（数字はシードの順）" : ""}</span>` : ""}
-      ${view.tab === "entrants" ? "" : `<div class="tabs"><button class="btn small" id="z-out" title="縮小">−</button>
-      <button class="btn small" id="z-fit" title="全体">全体</button>
-      <button class="btn small" id="z-in" title="拡大">＋</button></div>`}</div>
-    ${view.tab === "entrants" ? entrantsView(data.entrants) : `<div class="body">
+      ${tab === "entrants" ? "" : `<div class="chips"><button class="chip" id="z-out" title="縮小（Ctrl＋ホイールでも）" aria-label="縮小">−</button>
+      <button class="chip" id="z-fit" title="全体が入る大きさにする。もう一度押すと元の大きさ">全体</button>
+      <button class="chip" id="z-in" title="拡大（Ctrl＋ホイールでも）" aria-label="拡大">＋</button></div>`}
+      ${data.main || data.other_matches.length ? `<button class="btn small ghost" id="b-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、出場校・試合・個人成績などをフォルダに書き出します">AI分析用に出力</button>` : ""}</div>
+    ${tab === "entrants" ? entrantsView(data.entrants) : `<div class="body">
       <div class="paper-wrap" id="paper-wrap"></div>
       <aside class="side bracket-side" id="b-side" hidden></aside>
     </div>`}`;
@@ -1396,17 +1532,16 @@ function drawSchoolSide(side, d, { noAbilities, noResults }) {
   const a = d.abilities;
   const st = d.stats;
   const avg = (v) => v === null ? "—" : v.toFixed(3).replace(/^0/, "");
-  const results = d.results.map((r) => `<h4>${esc(r.competition_name)}${unionNote(r)}　<span class="muted">${esc(r.finish)}（${r.wins}勝${r.losses}敗）</span></h4>
-    <table class="list small egames">${r.games.map((g) => `<tr class="click" data-cid="${esc(g.competition_id)}" data-mid="${esc(g.match_id)}">
-      <td title="${esc(g.round_name)}">${esc(g.round_name)}</td><td class="${g.won ? "w" : "l"}">${g.won ? "○" : "●"}</td>
+  const results = d.results.map((r) => `<h4>${esc(r.competition_name)}${unionNote(r)}<span class="muted">${esc(r.finish)}（${r.wins}勝${r.losses}敗）</span></h4>
+    <table class="list egames">${r.games.map((g) => `<tr class="click" data-cid="${esc(g.competition_id)}" data-mid="${esc(g.match_id)}">
+      <td title="${esc(g.round_name)}">${esc(g.round_name)}</td><td class="${g.won ? "mark-w" : "mark-l"}">${g.won ? "○" : "●"}</td>
       <td class="num">${g.score === null ? "" : `${g.score}-${g.opponent_score}`}</td><td title="${esc(g.opponent_name)}">${esc(g.opponent_name)}</td></tr>`).join("")}</table>`).join("");
-  side.innerHTML = `<h3>${esc(d.name)}</h3><div class="muted">${esc(d.prefecture)}・${esc(d.ownership)}</div>
-    <div class="muted" style="font-size:12px">${esc(d.official_name)}</div>
+  side.innerHTML = `<div class="who"><h3>${esc(d.name)}</h3><span class="muted">${esc(d.prefecture)}・${esc(d.ownership)}</span><span class="spacer"></span><button class="btn small side-school">学校の詳細へ</button></div>
+    ${d.official_name !== d.name ? `<div class="muted" style="font-size:12.5px">${esc(d.official_name)}</div>` : ""}
     ${a ? `<div class="radar-row">${abilityRadar(a)}<div class="overall-rank"><span>総合</span>${rankHtml(a.overall)}</div></div>`
-      : `<div class="muted">${esc(noAbilities)}</div>`}
-    <div class="estats">チーム打率 <b class="num">${avg(st.batting_average)}</b>　本塁打 <b class="num">${st.home_runs ?? "—"}</b>　防御率 <b class="num">${st.era === null ? "—" : st.era.toFixed(2)}</b></div>
-    ${results || `<div class="muted">${esc(noResults)}</div>`}
-    <button class="btn side-school">学校の詳細へ</button>`;
+      : `<p class="muted">${esc(noAbilities)}</p>`}
+    <div class="estats"><span>チーム打率<b class="num">${avg(st.batting_average)}</b></span><span>本塁打<b class="num">${st.home_runs ?? "—"}</b></span><span>防御率<b class="num">${st.era === null ? "—" : st.era.toFixed(2)}</b></span></div>
+    ${results || `<p class="muted">${esc(noResults)}</p>`}`;
   side.querySelector(".side-school").addEventListener("click", () => openSchool(d.school_id));
   side.querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", () => openMatch(d.school_year, tr.dataset.cid, tr.dataset.mid)));
 }
@@ -1416,37 +1551,33 @@ function setZoom(zoom) {
   drawPaper();
 }
 
+// 全体が入る大きさ ⇔ 元の大きさ
 function fitZoom() {
-  const svg = document.querySelector("#paper-wrap svg");
-  if (!svg) return;
+  const wrap = $("paper-wrap"), row = wrap && wrap.querySelector(".paper-row");
+  if (!row) return;
   if (state.zoom < 1) return setZoom(1);
-  const wrap = $("paper-wrap");
-  const box = svg.viewBox.baseVal;
-  setZoom(Math.min(1, (wrap.clientHeight - 90) / box.height, (wrap.clientWidth - 80) / box.width));
+  const width = [...row.children].reduce((sum, e) => sum + e.getBoundingClientRect().width, 0) / state.zoom;
+  const height = row.getBoundingClientRect().height / state.zoom;
+  setZoom(Math.min(1, (wrap.clientHeight - 80) / height, (wrap.clientWidth - 76) / width));
 }
 
-const ROW = 22, NAME_W = 150, COL_W = 64;
+const ROW = 23, NAME_W = 130, COL_W = 46, WIDE_COL_W = 64, HEAD_H = 26;
+// これより多い学校の大会は、新聞の組み合わせ表のように左右に分ける
+const TWO_SIDED_ROWS = 16;
 
 function drawPaper() {
   const data = state.bracket;
   const wrap = $("paper-wrap");
   const paper = document.createElement("div");
   paper.className = "paper";
-  const c = data.competition;
   const name = (id) => data.names[id] || "";
   const main = data.main;
-  const champion = main && (main.champion_id || main.champion_after_draw);
-  paper.innerHTML = `<div class="title">${esc(c.name)}${champion ? `　<span class="champ">優勝 ${esc(name(champion))}</span>` : ""}</div>`;
   if (!main) {
-    paper.innerHTML += `<div class="muted" style="color:#7a756a">本大会の組み合わせはまだ決まっていません。</div>`;
+    paper.innerHTML = '<p class="muted">本大会の組み合わせはまだ決まっていません。</p>';
   } else {
-    const row = document.createElement("div");
-    row.className = "paper-row";
-    row.append(bracketSvg(main, name, data.basis_labels || {}));
-    if ((main.later_rounds || []).length) row.append(laterRounds(main.later_rounds, name));
-    // 3位決定戦は組み合わせの線の外に、別の枠で出す
-    if (main.third_place) row.append(laterRounds([main.third_place], name));
-    paper.append(row);
+    paper.innerHTML = `<div class="paper-legend"><span><i></i>勝ち上がり</span><span>線の交わる点を押すとスコア、校名を押すとその学校の勝ち上がりを出します</span>${
+      main.rows.some((row) => row.seed) ? "<span>①②…はシード順</span>" : ""}</div>`;
+    paper.append(bracketRow(main, name, data.basis_labels || {}));
   }
   wrap.replaceChildren(paper);
   placeBasisTags(paper);
@@ -1456,79 +1587,189 @@ function drawPaper() {
   if (focus) markMatch(focus);
 }
 
-function bracketSvg(main, name, basis = {}) {
+// 組み合わせ表：学校が多い大会は左右から中央へ勝ち上がり、中央に決勝と優勝校を置く。
+// 準々決勝から抽選し直す大会（夏の甲子園）は、中央に抽選後の試合を下から順に積む
+function bracketRow(main, name, basis) {
+  const row = document.createElement("div");
+  row.className = "paper-row";
+  row.style.zoom = state.zoom;
+  const later = main.later_rounds || [];
+  const split = main.rows.length > TWO_SIDED_ROWS ? bracketSplit(main, later.length > 0) : null;
+  if (!split) {
+    row.append(bracketHalf(main, main.rows, main.matches, name, basis, { rounds: main.total_rounds, champion: true, col: WIDE_COL_W }));
+    if (later.length) row.append(laterRounds(later, name, main.champion_after_draw));
+    if (main.third_place) row.append(aside(laterRounds([main.third_place], name)));
+    return row;
+  }
+  const { final, top } = split;
+  const part = (list, low) => list.filter((e) => (e.y < split.at) === low);
+  const rounds = final ? main.total_rounds - 1 : main.total_rounds;
+  const inner = main.matches.filter((m) => m !== final);
+  const count = Math.max(part(main.rows, true).length, part(main.rows, false).length);
+  const half = (low) => bracketHalf(main, part(main.rows, low), part(inner, low), name, basis,
+    { rounds, mirror: !low, y0: low ? top[0] : top[1], count, col: COL_W });
+  row.append(half(true));
+  row.append(final ? finalCenter(main, final, name, top, count) : laterRounds(later, name, main.champion_after_draw));
+  row.append(half(false));
+  return row;
+}
+
+function aside(node) {
+  node.classList.replace("paper-later", "paper-aside");
+  return node;
+}
+
+// 左右に分ける位置。決勝の片方の山がどの行までかを、試合をたどって求める
+function bracketSplit(main, redraw) {
+  const key = (round, y) => `${round}|${y.toFixed(4)}`;
+  const byPlace = new Map(main.matches.map((m) => [key(m.round, m.y), m]));
+  const span = (node) => {
+    const m = node.children ? node : node.round ? byPlace.get(key(node.round, node.y)) : null;
+    if (!m) return [node.y, node.y];
+    const parts = m.children.map(span);
+    return [Math.min(...parts.map((p) => p[0])), Math.max(...parts.map((p) => p[1]))];
+  };
+  const roots = main.matches.filter((m) => m.round === main.total_rounds).sort((a, b) => a.y - b.y);
+  // 抽選し直す大会は、左右の学校の数がなるべく同じになる山で分ける
+  const half = (main.rows[0].y + main.rows[main.rows.length - 1].y) / 2;
+  const cut = redraw ? roots.map((m, i) => [Math.abs(span(m)[1] + 0.5 - half), i + 1]).sort((a, b) => a[0] - b[0])[0]?.[1] : 0;
+  const sides = redraw ? [roots.slice(0, cut), roots.slice(cut)]
+    : roots.length === 1 ? [...roots[0].children].sort((a, b) => a.y - b.y).map((c) => [c]) : [];
+  if (sides.length !== 2 || sides.some((s) => !s.length)) return null;
+  const [left, right] = sides.map((nodes) => nodes.map(span));
+  const at = (Math.max(...left.map((s) => s[1])) + Math.min(...right.map((s) => s[0]))) / 2;
+  return { at, final: redraw ? null : roots[0], top: [Math.min(...left.map((s) => s[0])), Math.min(...right.map((s) => s[0]))] };
+}
+
+// 組み合わせ表の片側（mirror なら右側：校名を右端に置き、左へ勝ち上がる）
+function bracketHalf(main, rows, matches, name, basis, { rounds, mirror = false, y0 = 0, count = rows.length, champion = false, col }) {
   const svg = svgEl("svg");
-  // 校名の欄は、いちばん長い校名（都道府県つきを含む）に合わせる
-  const longest = Math.max(0, ...main.rows.map((row) => name(row.school_id).length + (row.seed ? 1 : 0)
-    + (basis[row.school_id] ? basis[row.school_id].length + 1 : 0)));
-  const nameW = Math.max(NAME_W, Math.min(300, longest * 13 + 16));
-  const X = (round) => nameW + round * COL_W;
-  const Y = (y) => 26 + y * ROW + ROW / 2;
-  // 準々決勝から抽選し直す大会は、優勝校の欄の代わりに右へ回戦の列を並べる
-  // 優勝校の欄は校名（都道府県の順位つきを含む）の長さに合わせる
-  const championW = main.champion_id ? name(main.champion_id).length * 14 + 50 : 150;
-  const width = X(main.total_rounds) + ((main.later_rounds || []).length ? 24 : Math.max(150, championW));
-  const height = 26 + main.rows.length * ROW + 10;
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("width", width * state.zoom);
-  svg.setAttribute("height", height * state.zoom);
-  main.round_names.forEach((label, i) =>
-    svg.append(svgEl("text", { x: X(i + 1) - 4, y: 14, "text-anchor": "end", class: "rlabel" }, label)));
+  // 校名の欄は、いちばん長い校名（添え書きを含む）に合わせる
+  const nameWidth = (row) => {
+    const [school, note] = teamParts(name(row.school_id));
+    return school.length * 13 + (note ? note.length * 11 + 5 : 0) + (row.seed ? 16 : 0) + (basis[row.school_id] ? basis[row.school_id].length * 11 + 14 : 0);
+  };
+  const nameW = Math.max(NAME_W, Math.min(320, Math.max(0, ...rows.map(nameWidth)) + 14));
+  const winner = champion ? main.champion_id : "";
+  const winnerW = champion ? Math.max(120, winner ? name(winner).length * 15 + 50 : 0) : 0;
+  const width = nameW + rounds * col + winnerW, height = HEAD_H + count * ROW + 8;
+  const flip = (x) => mirror ? width - x : x;
+  const X = (round) => flip(nameW + round * col);
+  const Y = (y) => HEAD_H + (y - y0) * ROW + ROW / 2;
+  const outside = mirror ? "start" : "end"; // 校名・スコアを線の手前にそろえる向き
+  const back = mirror ? 1 : -1; // 勝ち上がる向きと反対
+  for (const [k, v] of Object.entries({ viewBox: `0 0 ${width} ${height}`, width, height })) svg.setAttribute(k, v);
+  main.round_names.slice(0, rounds).forEach((label, i) =>
+    svg.append(svgEl("text", { x: X(i + 1) + back * 3, y: 13, "text-anchor": outside, class: "rlabel",
+      ...(label.length > 3 && col < 50 ? { textLength: col - 7, lengthAdjust: "spacingAndGlyphs" } : {}) }, label)));
   const lines = svgEl("g"), texts = svgEl("g"), hits = svgEl("g");
   svg.append(lines, texts, hits);
-  const champion = main.champion_id;
-  main.rows.forEach((row) => {
+  const lost = new Set(matches.filter((m) => m.winner_id).flatMap((m) => m.children.map((c) => c.school_id).filter((id) => id && id !== m.winner_id)));
+  for (const row of rows) {
     const text = svgEl("text", {
-      x: nameW - 8, y: Y(row.y) + 4, "text-anchor": "end",
-      class: "tname" + (row.school_id === champion ? " champion" : ""),
+      x: flip(nameW - 7), y: Y(row.y) + 4.5, "text-anchor": outside,
+      class: `tname${row.school_id === main.champion_id ? " champion" : lost.has(row.school_id) ? " out" : ""}`,
     });
     // シードの学校は校名の前に小さく番号（第1シード＝①）
     if (row.seed) text.append(svgEl("tspan", { class: "seed" }, seedMark(row.seed) + " "));
-    // 選抜の21世紀枠・神宮枠は校名の前に札（描いたあとに placeBasisTags で置く）
-    if (basis[row.school_id]) text.dataset.basis = basis[row.school_id];
-    text.append(document.createTextNode(name(row.school_id)));
+    // 選抜の21世紀枠・神宮枠の札は、描いたあとに placeBasisTags で校名の外側に置く
+    if (basis[row.school_id]) Object.assign(text.dataset, { basis: basis[row.school_id], side: mirror ? "right" : "left" });
+    const [school, note] = teamParts(name(row.school_id));
+    text.append(document.createTextNode(school));
+    if (note) text.append(svgEl("tspan", { class: "p", dx: 4 }, note));
     text.addEventListener("click", () => trace(row.school_id));
     texts.append(text);
-  });
-  const seg = (x1, y1, x2, y2, win, team) => lines.append(svgEl("path", {
-    d: x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}H${x2}`,
-    class: "seg" + (win ? " win" : ""), "data-team": team || "",
-  }));
-  for (const m of main.matches) {
+  }
+  for (const m of matches) {
     const x = X(m.round), ym = Y(m.y);
     for (const child of m.children) {
-      const yc = Y(child.y);
-      const win = !!m.winner_id && child.school_id === m.winner_id;
-      seg(X(child.round), yc, x, yc, win, child.school_id);
-      seg(x, yc, x, ym, win, child.school_id);
-      if (child.score !== null && child.score !== undefined) {
-        texts.append(svgEl("text", { x: x - 4, y: yc - 3, "text-anchor": "end", class: "sc" + (win ? " win" : "") }, child.score));
-      }
+      const yc = Y(child.y), win = !!m.winner_id && child.school_id === m.winner_id;
+      bracketLine(lines, X(child.round), yc, x, yc, win, child.school_id);
+      bracketLine(lines, x, yc, x, ym, win, child.school_id);
+      bracketScore(texts, x + back * 4, yc - 3, outside, child.score, win);
     }
-    hits.append(svgEl("circle", { cx: x, cy: ym, r: 2.6, class: "dot" + (m.winner_id ? " win" : "") }));
-    const hit = svgEl("rect", { x: x - 9, y: ym - 9, width: 18, height: 18, rx: 4, class: "hit", "data-id": m.match_id });
-    hit.addEventListener("click", () => selectMatch(m.match_id));
-    hits.append(hit);
+    bracketHit(hits, m, x, ym);
   }
-  if (champion) {
-    const yf = Y(main.final_y), xf = X(main.total_rounds);
-    seg(xf, yf, xf + 28, yf, true, champion);
-    texts.append(svgEl("text", { x: xf + 34, y: yf + 5, class: "tname champion" }, name(champion)));
+  if (winner) {
+    const yf = Y(main.final_y), xf = X(rounds);
+    bracketLine(lines, xf, yf, xf + 24, yf, true, winner);
+    const text = svgEl("text", { x: xf + 30, y: yf + 6, class: "tname champion", style: "font-size:16px" }, teamParts(name(winner))[0]);
+    text.addEventListener("click", () => trace(winner));
+    texts.append(text);
   }
   return svg;
 }
 
-// トーナメント表の校名の前に、選抜の21世紀枠・神宮枠の札（出場校一覧の札と同じ色・形）。
-// 校名の幅は描いたあとでないと分からないので、画面に置いてから校名の左に並べる
+function bracketLine(layer, x1, y1, x2, y2, win, team) {
+  layer.append(svgEl("path", {
+    d: x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}H${x2}`,
+    class: "seg" + (win ? " win" : ""), "data-team": team || "",
+  }));
+}
+
+function bracketScore(layer, x, y, anchor, score, win) {
+  if (score === null || score === undefined) return;
+  layer.append(svgEl("text", { x, y, "text-anchor": anchor, class: "sc" + (win ? " win" : "") }, score));
+}
+
+function bracketHit(layer, m, x, y) {
+  layer.append(svgEl("circle", { cx: x, cy: y, r: 2.8, class: "dot" + (m.winner_id ? " win" : "") }));
+  const hit = svgEl("rect", { x: x - 10, y: y - 10, width: 20, height: 20, rx: 4, class: "hit", "data-id": m.match_id });
+  hit.addEventListener("click", () => selectMatch(m.match_id));
+  layer.append(hit);
+}
+
+// 左右に分けた表の中央：決勝の線、その上に優勝校、下に3位決定戦
+function finalCenter(main, final, name, top, count) {
+  const box = document.createElement("div");
+  box.className = "paper-center";
+  const champion = main.champion_id;
+  const label = champion ? teamParts(name(champion))[0] : "";
+  const width = Math.max(190, label.length * 26 + 24), height = HEAD_H + count * ROW + 8, cx = width / 2;
+  const Y = (y, side) => HEAD_H + (y - top[side]) * ROW + ROW / 2;
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, width, height });
+  const lines = svgEl("g"), texts = svgEl("g"), hits = svgEl("g");
+  svg.append(lines, texts, hits);
+  const children = [...final.children].sort((a, b) => a.y - b.y);
+  const ends = children.map((c, i) => Y(c.y, i));
+  const mid = (ends[0] + ends[1]) / 2;
+  const crown = Math.max(78, Math.min(...ends) - 62); // 優勝校の名前の下の端
+  children.forEach((c, i) => {
+    const win = !!final.winner_id && c.school_id === final.winner_id;
+    bracketLine(lines, i ? width : 0, ends[i], cx, ends[i], win, c.school_id);
+    bracketLine(lines, cx, ends[i], cx, mid, win, c.school_id);
+    bracketScore(texts, cx + (i ? 6 : -6), ends[i] - 4, i ? "start" : "end", c.score, win);
+  });
+  if (champion) {
+    bracketLine(lines, cx, mid, cx, crown, true, champion);
+    texts.append(svgEl("text", { x: cx, y: crown - 38, "text-anchor": "middle", class: "rlabel" }, "優勝"));
+    const text = svgEl("text", { x: cx, y: crown - 10, "text-anchor": "middle", class: "cname" }, label);
+    text.addEventListener("click", () => trace(champion));
+    texts.append(text);
+  }
+  texts.append(svgEl("text", { x: cx + (champion ? 8 : 0), y: Math.min(...ends) - (champion ? 18 : 10), "text-anchor": champion ? "start" : "middle", class: "rlabel" }, final.round_name || "決勝"));
+  bracketHit(hits, final, cx, mid);
+  box.append(svg);
+  if (main.third_place) {
+    const third = laterRounds([main.third_place], name);
+    third.className = "paper-third";
+    third.style.top = `${Math.max(...ends) + 34}px`;
+    box.append(third);
+  }
+  return box;
+}
+
+// トーナメント表の校名の外側に、選抜の21世紀枠・神宮枠の札（出場校一覧の札と同じ色・形）。
+// 校名の幅は描いたあとでないと分からないので、画面に置いてから並べる
 function placeBasisTags(root) {
   root.querySelectorAll("svg text[data-basis]").forEach((text) => {
     const box = text.getBBox();
     const label = text.dataset.basis;
-    const w = label.length * 10 + 8, h = 14;
-    const x = box.x - w - 4, y = box.y + (box.height - h) / 2;
+    const w = label.length * 10.5 + 8, h = 15;
+    const x = text.dataset.side === "right" ? box.x + box.width + 5 : box.x - w - 5, y = box.y + (box.height - h) / 2;
     const g = svgEl("g", { class: "basis-mark" });
-    g.append(svgEl("rect", { x, y, width: w, height: h, rx: 3 }));
-    g.append(svgEl("text", { x: x + w / 2, y: y + h - 3.5, "text-anchor": "middle" }, label));
+    g.append(svgEl("rect", { x, y, width: w, height: h, rx: 2 }));
+    g.append(svgEl("text", { x: x + w / 2, y: y + h - 3.8, "text-anchor": "middle" }, label));
     text.before(g);
   });
 }
@@ -1542,16 +1783,19 @@ function seedMark(n) {
 }
 
 // 前の回戦のあとに抽選する回戦（夏の甲子園の準々決勝から）。抽選前は「抽選待ち」
-function laterRounds(rounds, name) {
+function laterRounds(rounds, name, champion = "") {
   const box = document.createElement("div");
-  box.className = "later";
+  box.className = "paper-later";
   const view = state.competitions.view;
-  box.innerHTML = rounds.map((r) => `<div class="later-round"><div class="rlabel">${esc(r.round_name)}</div>
-    ${r.drawn ? r.matches.map((m) => `<div class="later-match click" data-id="${esc(m.match_id)}">
-      <div class="${m.winner_id && m.winner_id === m.team1_id ? "w" : ""}"><span>${esc(name(m.team1_id))}</span><b>${m.team1_score ?? ""}</b></div>
-      <div class="${m.winner_id && m.winner_id === m.team2_id ? "w" : ""}"><span>${esc(name(m.team2_id))}</span><b>${m.team2_score ?? ""}</b></div>
-      ${m.match_date ? `<small>${fmtDate(m.match_date)}</small>` : ""}</div>`).join("")
-      : `<div class="later-wait">${esc(r.wait || "抽選待ち")}</div>`}</div>`).join("");
+  const team = (m, n) => {
+    const id = m[`team${n}_id`];
+    return `<span class="r${m.winner_id && m.winner_id === id ? " w" : ""}"><span title="${esc(name(id))}">${id ? teamHtml(name(id)) : "未定"}</span><b>${m[`team${n}_score`] ?? ""}</b></span>`;
+  };
+  // 決勝を上に、下へ準決勝・準々決勝（勝ち上がると上に進む）
+  box.innerHTML = `${champion ? `<div class="champ-box"><small>優勝</small><b>${esc(teamParts(name(champion))[0])}</b></div>` : ""}${[...rounds].reverse().map((r) => `<div class="later-round"><h4>${esc(r.round_name)}</h4>
+    ${r.drawn ? `<div class="later-cards${r.matches.length > 1 ? "" : " one"}">${r.matches.map((m) => `<button type="button" class="later-match" data-id="${esc(m.match_id)}">
+      ${team(m, 1)}${team(m, 2)}${m.match_date ? `<small>${fmtDate(m.match_date)}</small>` : ""}</button>`).join("")}</div>`
+      : `<div class="later-wait">${esc(r.wait || (r.matches.length ? `${r.matches.length}試合・抽選待ち` : "抽選待ち"))}</div>`}</div>`).join("")}`;
   box.querySelectorAll(".later-match").forEach((el) => el.addEventListener("click", () =>
     openMatch(view.year, view.id, el.dataset.id)));
   return box;
@@ -1559,34 +1803,33 @@ function laterRounds(rounds, name) {
 
 function otherMatches(matches, name) {
   const box = document.createElement("div");
-  box.className = "panel others";
-  box.innerHTML = `<h3>予選・シード決めの試合</h3><table class="list">
-    <tr><th>日</th><th>段階</th><th>対戦</th><th class="n">スコア</th></tr>
-    ${matches.map((m) => `<tr class="click" data-id="${esc(m.match_id)}"><td class="num">${fmtDate(m.match_date)}</td>
-      <td>${esc(m.round_name)}</td>
-      <td><span class="${m.winner_id === m.team1_id ? "w" : ""}">${esc(name(m.team1_id))}</span> − <span class="${m.winner_id === m.team2_id ? "w" : ""}">${esc(name(m.team2_id))}</span></td>
-      <td class="n">${m.team1_score ?? ""}${m.team1_score !== null ? "−" : ""}${m.team2_score ?? ""}</td></tr>`).join("")}
-  </table>`;
-  box.querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", () => selectMatch(tr.dataset.id)));
+  box.className = "panel others day";
+  // 段階ごとにまとめ、試合の一覧と同じ1行の形で並べる
+  const rounds = new Map();
+  for (const m of matches) rounds.set(m.round_name, [...(rounds.get(m.round_name) || []), m]);
+  box.innerHTML = `<h3>予選・シード決めの試合<small class="muted">${matches.length}試合</small></h3>
+    ${[...rounds].map(([round, rows]) => `<h4 class="round">${esc(round)}</h4><div class="day-grid">${rows.map((m) =>
+      matchRow({ ...m, competition_name: "", team1_name: name(m.team1_id), team2_name: name(m.team2_id), status: m.winner_id ? "completed" : "pending" }, { note: true, day: true })).join("")}</div>`).join("")}`;
+  box.querySelectorAll(".mrow").forEach((row) => row.addEventListener("click", () => selectMatch(row.dataset.id)));
   return box;
 }
 
 function trace(school) {
   const data = state.bracket;
-  const svg = document.querySelector("#paper-wrap svg");
-  svg.querySelectorAll(".trace").forEach((e) => e.classList.remove("trace"));
-  svg.querySelectorAll(`path[data-team="${CSS.escape(school)}"]`).forEach((e) => e.classList.add("trace"));
+  const wrap = $("paper-wrap");
+  wrap.querySelectorAll(".trace").forEach((e) => e.classList.remove("trace"));
+  wrap.querySelectorAll(`path[data-team="${CSS.escape(school)}"]`).forEach((e) => e.classList.add("trace"));
   const name = (id) => data.names[id] || "";
   const games = data.main.matches.filter((m) => m.children.some((c) => c.school_id === school) && m.winner_id);
-  showBracketSide(`<div class="muted">${esc(data.competition.name)}</div><h2 style="margin:6px 0 10px">${esc(name(school))}</h2>
+  showBracketSide(`<h2>${teamHtml(name(school))}</h2>
     <table class="log">${games.map((m) => {
       const me = m.children.find((c) => c.school_id === school);
       const op = m.children.find((c) => c.school_id !== school) || {};
       const won = m.winner_id === school;
-      return `<tr><td>${esc(m.round_name)}</td><td>${esc(name(op.school_id))}</td><td class="r ${won ? "w" : ""}">${won ? "○" : "●"}</td>
-        <td class="num">${me.score ?? ""}-${op.score ?? ""}</td><td><span class="link" data-id="${esc(m.match_id)}">詳細</span></td></tr>`;
+      return `<tr><td class="muted">${esc(m.round_name)}</td><td class="r ${won ? "mark-w" : "mark-l"}">${won ? "○" : "●"}</td>
+        <td class="num">${me.score ?? ""}-${op.score ?? ""}</td><td>${teamHtml(name(op.school_id))}</td><td><span class="link" data-id="${esc(m.match_id)}">スコア</span></td></tr>`;
     }).join("") || '<tr><td class="muted">まだ試合をしていません</td></tr>'}</table>
-    <p><span class="link" id="to-school">学校の画面へ →</span></p>`);
+    <button type="button" class="btn" id="to-school">学校の詳細へ</button>`);
   $("b-side").querySelectorAll(".link[data-id]").forEach((a) => a.addEventListener("click", () => selectMatch(a.dataset.id)));
   $("to-school").addEventListener("click", () => openSchool(school));
 }
@@ -1595,7 +1838,7 @@ function trace(school) {
 function showBracketSide(html) {
   const side = $("b-side");
   if (!side) return;
-  side.innerHTML = `<button class="btn small side-close" title="閉じる">×</button>${html}`;
+  side.innerHTML = `<button class="btn small ghost side-close" title="閉じる" aria-label="閉じる">✕</button>${html}`;
   side.hidden = false;
   side.querySelector(".side-close").addEventListener("click", () => { side.hidden = true; });
 }
@@ -1606,7 +1849,7 @@ function markMatch(matchId, scroll = false) {
   const wrap = $("paper-wrap");
   if (!wrap) return null;
   wrap.querySelectorAll(".sel[data-id]").forEach((e) => e.classList.remove("sel"));
-  const target = wrap.querySelector(`.hit[data-id="${CSS.escape(matchId)}"], .later-match[data-id="${CSS.escape(matchId)}"], .others tr[data-id="${CSS.escape(matchId)}"]`);
+  const target = wrap.querySelector(`.hit[data-id="${CSS.escape(matchId)}"], .later-match[data-id="${CSS.escape(matchId)}"], .others .mrow[data-id="${CSS.escape(matchId)}"]`);
   if (!target) return null;
   target.classList.add("sel");
   if (scroll) {
@@ -1627,11 +1870,10 @@ async function selectMatch(matchId, scroll = false) {
   markMatch(matchId);
   const m = await call("match", data.competition.school_year, data.competition.competition_id, matchId);
   if (!m) return;
-  showBracketSide(`<div class="muted">${esc(m.competition_name)}</div>
-    <h2 style="margin:6px 0 2px">${esc((data.other_matches.find((o) => o.match_id === matchId) || {}).round_name || m.round_name || m.group_name)}</h2>
-    <div class="muted num">${fmtDate(m.match_date)}</div>
+  showBracketSide(`<h2>${esc((data.other_matches.find((o) => o.match_id === matchId) || {}).round_name || m.round_name || m.group_name)}</h2>
+    <p class="muted">${fmtDate(m.match_date)}</p>
     ${scoreboard(m)}
-    ${m.status === "completed" ? `<p><span class="link" id="to-match">試合の画面で見る →</span></p>` : '<p class="muted">まだ試合をしていません。</p>'}`);
+    ${m.status === "completed" ? `<p><button type="button" class="btn" id="to-match">試合の詳細へ</button></p>` : '<p class="muted">まだ試合をしていません。</p>'}`);
   const link = $("to-match");
   if (link) link.addEventListener("click", () => openMatch(m.school_year, m.competition_id, m.match_id));
   // 得点板の校名から学校の画面へ
@@ -1643,32 +1885,51 @@ async function selectMatch(matchId, scroll = false) {
 
 // ---- 得点板 ----
 
-function scoreboard(m, wide = false) {
+// hero：試合の画面の大きな得点板（甲子園のスコアボードのように、左右に先発の打順、中央に得点）
+function scoreboard(m, hero = false) {
   const board = m.board || [
     { school_id: m.team1_id, name: m.team1_name, innings: [], runs: m.team1_score },
     { school_id: m.team2_id, name: m.team2_name, innings: [], runs: m.team2_score },
   ];
   // 欄は Python が作る（行わなかった回は出さない・「x」・サヨナラの「1x」）。ない記録は9回まで空欄
   const n = board[0].cells ? board[0].cells.length : Math.max(9, ...board.map((b) => b.innings.length));
-  const cells = (b) => b.cells ? b.cells.map((v) => `<td>${esc(v)}</td>`).join("")
-    : Array.from({ length: n }, (_, i) => `<td>${b.innings[i] === null ? (i < b.innings.length ? "x" : "") : (b.innings[i] ?? "")}</td>`).join("");
+  const cellsOf = (b) => b.cells || Array.from({ length: n }, (_, i) => b.innings[i] === null ? (i < b.innings.length ? "x" : "") : (b.innings[i] ?? ""));
   const hasHits = board.some((b) => b.hits !== undefined && b.hits !== null);
-  // 校名は欄が狭いと省略する（マウスを乗せると全部）。回が多くて入らないときは
-  // 得点板の中だけ横に動かし、校名と計・安・失は端に留める（右の欄の得点板）
+  // 右の欄では校名だけにし、入らなければ省略する（マウスを乗せると全部）。回が多くて入らないときは
+  // 得点板の中だけ横に動かし、校名と計・安・失は端に留める
+  const team = (b) => `<span class="link" data-school="${esc(b.school_id)}" title="${esc(b.name)}（学校の画面へ）">${hero ? teamHtml(b.name) : esc(teamParts(b.name)[0])}</span>${
+    hero && b.cells ? `<small class="first-or-last">${b.batting_first ? "先攻" : "後攻"}</small>` : ""}`;
   const rows = board.map((b) => `<tr class="${m.winner_id && m.winner_id !== b.school_id ? "loser" : ""}">
-    <td class="team"><span class="link" data-school="${esc(b.school_id)}" title="${esc(b.name)}（学校の画面へ）">${esc(b.name)}</span>${b.cells ? `<small class="first-or-last">${b.batting_first ? "先" : "後"}</small>` : ""}</td>${cells(b)}<td class="total">${b.runs ?? ""}</td>
+    <td class="team">${team(b)}</td>${cellsOf(b).map((v) => `<td${String(v) === "0" ? ' class="zero"' : ""}>${esc(v)}</td>`).join("")}<td class="total">${b.runs ?? ""}</td>
     ${hasHits ? `<td class="sub hits">${b.hits ?? ""}</td><td class="sub errors">${b.errors ?? ""}</td>` : ""}</tr>`).join("");
-  return `<div class="board ${wide ? "wide" : ""} ${hasHits ? "" : "no-sub"}"><div class="board-scroll"><table><tr><th class="team"></th>${Array.from({ length: n }, (_, i) => `<th>${i + 1}</th>`).join("")}
-    <th class="total">計</th>${hasHits ? '<th class="sub hits">安</th><th class="sub errors">失</th>' : ""}</tr>${rows}</table></div>${m.called ? `<div class="board-called">${esc(m.called)}</div>` : ""}</div>`;
+  const table = `<div class="board-scroll"><table><tr><th class="team"></th>${Array.from({ length: n }, (_, i) => `<th>${i + 1}</th>`).join("")}
+    <th class="total">計</th>${hasHits ? '<th class="sub hits">安</th><th class="sub errors">失</th>' : ""}</tr>${rows}</table></div>`;
+  if (!hero) return `<div class="board ${hasHits ? "" : "no-sub"}">${table}${m.called ? `<div class="board-called">${esc(m.called)}</div>` : ""}</div>`;
+  const foot = (m.called ? `<span class="board-called">${esc(m.called)}</span>` : "") + decisionsLine(m);
+  return `<div class="board hero">
+    <div class="hero-grid">${startingLineup(m, board[0].school_id)}${table}${startingLineup(m, board[1].school_id)}</div>
+    ${foot ? `<div class="hero-foot">${foot}</div>` : ""}</div>`;
 }
 
-// 得点板の下の1行：「勝 〇〇　敗 〇〇　本塁打 〇〇（3回）」。選手名は選手の画面へのリンク
+// 先発の打順（縦書きの姓と守備位置）。打順に入らない投手（DH制）は最後に置く。記録のない試合は出さない
+function startingLineup(m, team) {
+  const lineup = m.has_lineup_record && (m.lineups || {})[team];
+  if (!lineup) return "<span></span>";
+  const players = lineup.players.filter((p) => p.batting_order).sort((a, b) => a.batting_order - b.batting_order);
+  if (lineup.pitcher && !lineup.pitcher.batting_order) players.push({ ...lineup.pitcher, position: "投" });
+  return `<div class="lineup">${players.map((p) => {
+    const surname = p.name.split(/[ 　]/)[0];
+    return `<button type="button" title="${esc(p.name)}" data-player="${esc(p.player_id)}" data-player-school="${esc((m.player_schools || {})[p.player_id] || team)}" data-player-year="${m.school_year}">
+      <i>${p.batting_order || "&nbsp;"}</i><b class="${surname.length > 3 ? "long" : ""}">${esc(surname)}</b><small>${esc(p.position)}</small></button>`;
+  }).join("")}</div>`;
+}
+
+// 得点板の下：「勝 〇〇　敗 〇〇　本塁打 〇〇（3回）」。選手名は選手の画面へのリンク
 function decisionsLine(m) {
-  const parts = [];
   const link = (p) => playerLink((m.player_schools || {})[p.player_id] || p.school_id, p.player_id, p.name, m.school_year);
-  if (m.decisions) parts.push(`<span class="muted">勝</span> ${link(m.decisions.win)}`, `<span class="muted">敗</span> ${link(m.decisions.loss)}`);
-  if ((m.home_runs || []).length) parts.push(`<span class="muted">本塁打</span> ${m.home_runs.map((h) => `${link(h)}（${h.inning}回）`).join("、")}`);
-  return parts.length ? `<p class="decisions">${parts.join("　")}</p>` : "";
+  const parts = m.decisions ? [["勝利投手", link(m.decisions.win)], ["敗戦投手", link(m.decisions.loss)]] : [];
+  if ((m.home_runs || []).length) parts.push(["本塁打", m.home_runs.map((h) => `${link(h)}（${h.inning}回）`).join("、")]);
+  return parts.map(([label, text]) => `<span><span class="muted">${label}</span>${text}</span>`).join("");
 }
 
 // ---- 試合：その日の一覧 → 詳細 ----
@@ -1703,19 +1964,20 @@ async function renderMatches(content) {
   const pick = state.matches.competition || "";
   const closed = new Set(state.matches.closed || []);
   const shown = Object.entries(groups).filter(([name]) => !pick || name === pick);
+  const rounds = (matches) => {
+    const out = new Map();
+    for (const m of matches) out.set(m.round_name, [...(out.get(m.round_name) || []), m]);
+    return [...out];
+  };
   content.innerHTML = `<div class="head"><h2>試合</h2>
-      <button class="btn small" id="d-prev" ${data.prev_date ? "" : "disabled"}>← 前の試合日</button>
-      <span class="num" style="font-size:16px">${fmtDate(data.date)}</span>
-      <button class="btn small" id="d-next" ${data.next_date ? "" : "disabled"}>次の試合日 →</button>
-      ${names.length > 1 ? `<select id="d-comp"><option value="">大会すべて</option>${names.map((n) => `<option value="${esc(n)}" ${n === pick ? "selected" : ""}>${esc(n)}（${groups[n].length}）</option>`).join("")}</select>` : ""}
-      <div class="spacer"></div><span class="muted num">${data.matches.length} 試合</span></div>
-    <div class="scroll">${shown.map(([competition, matches]) => `
-      <div class="panel match-group"><h3><button type="button" class="group-toggle" data-group="${esc(competition)}" aria-expanded="${closed.has(competition) ? "false" : "true"}">${closed.has(competition) ? "▶" : "▼"} ${esc(competition)} <span class="muted num">${matches.length}試合</span></button></h3>
-        ${closed.has(competition) ? "" : `<table class="list compact-matches">${matches.map((m) => `<tr class="click" data-year="${m.school_year}" data-cid="${esc(m.competition_id)}" data-id="${esc(m.match_id)}">
-        <td class="muted round" title="${esc(m.round_name)}">${esc(m.round_name)}</td>
-        <td class="team1 ${m.winner_id === m.team1_id ? "w" : ""}">${esc(m.team1_name)}</td>
-        <td class="n score">${m.status === "completed" ? `${m.team1_score} − ${m.team2_score}${calledTag(m)}` : "−"}</td>
-        <td class="team2 ${m.winner_id === m.team2_id ? "w" : ""}">${esc(m.team2_name)}</td></tr>`).join("")}</table>`}</div>`).join("") || '<div class="empty">この日の試合はありません。</div>'}</div>`;
+      <div class="day-nav"><button class="btn small" id="d-prev" ${data.prev_date ? "" : "disabled"}>← 前の試合日</button>
+      <b>${fmtDate(data.date)}</b>
+      <button class="btn small" id="d-next" ${data.next_date ? "" : "disabled"}>次の試合日 →</button></div>
+      ${names.length > 1 ? `<select id="d-comp" aria-label="大会"><option value="">すべての大会</option>${names.map((n) => `<option value="${esc(n)}" ${n === pick ? "selected" : ""}>${esc(n)}（${groups[n].length}）</option>`).join("")}</select>` : ""}
+      <div class="spacer"></div><span class="muted num">${data.matches.length}試合</span></div>
+    <div class="scroll day">${shown.map(([competition, matches]) => `
+      <div class="panel ${segClass("", competition)}"><h3><button type="button" class="group-toggle" data-group="${esc(competition)}" aria-expanded="${closed.has(competition) ? "false" : "true"}">${esc(competition)}<small class="muted">${matches.length}試合</small></button></h3>
+        ${closed.has(competition) ? "" : rounds(matches).map(([round, rows]) => `<h4 class="round">${esc(round)}</h4><div class="day-grid">${rows.map((m) => matchRow(m, { note: true })).join("")}</div>`).join("")}</div>`).join("") || '<div class="empty">この日の試合はありません。</div>'}</div>`;
   if (data.prev_date) $("d-prev").addEventListener("click", () => { state.matches.date = data.prev_date; renderPage(); });
   if (data.next_date) $("d-next").addEventListener("click", () => { state.matches.date = data.next_date; renderPage(); });
   const comp = $("d-comp");
@@ -1734,8 +1996,7 @@ async function renderMatches(content) {
     renderMatches.focus = "";
     if (again) again.focus();
   }
-  content.querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", () =>
-    openMatch(Number(tr.dataset.year), tr.dataset.cid, tr.dataset.id)));
+  bindMatchRows(content);
 }
 
 async function renderMatchDetail(content, detail) {
@@ -1745,14 +2006,12 @@ async function renderMatchDetail(content, detail) {
   // 連合チームの選手は名簿上の学校（試合のチームは代表校）
   const link = (team, person) => playerLink((m.player_schools || {})[person.player_id] || team, person.player_id, person.name, m.school_year);
   // 経過の1行。文言は Python が対応表（config/screen/match_wording_v1.json）から作る
-  const highlightRow = (h) => {
-    const who = [h.school_name, h.player_name].filter(Boolean).map(esc).join("　");
-    const cls = h.kind === "score" ? `score ${h.is_home_run ? "hr" : ""}` : h.score ? "score" : h.kind === "wild_pitch" ? "dp"
-      : h.kind === "pitching_change" ? "pc" : h.kind === "double_play" ? "dp" : (h.success ? "sb" : "dp");
-    if (h.kind === "substitution") {
-      return `<div class="hl sub"><span class="what"><span class="muted">${esc(h.moment || "")}</span>　${who}　${esc(h.text)}</span></div>`;
-    }
-    return `<div class="hl ${cls}"><span class="what">${who}　${esc(h.text)}</span>${h.score ? `<span class="now">${esc(h.score)}</span>` : ""}</div>`;
+  const highlightRow = (h, attacking) => {
+    const defending = h.school_id !== attacking;
+    const who = h.player_name || (defending ? teamParts(h.school_name)[0] : "");
+    const from = defending && h.player_name ? `<small class="muted">（${esc(teamParts(h.school_name)[0])}）</small>` : "";
+    const cls = h.kind === "substitution" ? "sub" : h.score || h.kind === "score" ? `score${h.is_home_run ? " hr" : ""}` : "";
+    return `<div class="ev ${cls}"><span class="who" title="${esc(who)}">${esc(who)}</span><span class="what">${esc(h.text)}${from}${h.kind === "substitution" && h.moment ? `<small class="muted">（${esc(h.moment)}）</small>` : ""}</span>${h.score ? `<span class="now">${esc(h.score)}</span>` : ""}</div>`;
   };
   // 成績の表（行・守備の印・計の行は Python が作る。match_tables.py）。0 は薄く
   const num = (v) => `<td class="${v ? "" : "zero"}">${v ?? 0}</td>`;
@@ -1779,20 +2038,20 @@ async function renderMatchDetail(content, detail) {
       <tr class="total"><td class="name">計</td><td>${esc(table.total.innings)}</td>${cols.map(([key]) => num(table.total[key])).join("")}</tr></table>`;
   };
   const teams = [[m.team1_id, m.team1_name], [m.team2_id, m.team2_name]];
-  // 経過：回ごとの見出し。得点の行のあとにその時点の点数（先攻−後攻）
+  // 経過：1回を1行にし、表（先攻）を左・裏（後攻）を右に。得点の行の右にその時点の点数（先攻−後攻）。
+  // 選手交代（代打・代走・守備固め・控えと交代）は「選手交代も出す」のときだけ
   const progress = () => {
-    let last = "";
-    // 選手交代（代打・代走・守備固め・控えと交代）は「交代も表示」のときだけ
-    // 交代はその回の出来事のあとにまとめる（Python で並べてある）
-    let subsHead = "";
-    return (m.highlights || []).filter((h) => h.kind !== "substitution" || state.matches.showSubs).map((h) => {
-      const when = `${h.inning}回${h.half}`;
-      const head = when !== last ? `<h4 class="hl-inning">${esc(when)}</h4>` : "";
-      const subs = h.kind === "substitution" && subsHead !== when ? '<div class="hl-subs-head muted">この回の交代</div>' : "";
-      if (h.kind === "substitution") subsHead = when;
-      last = when;
-      return head + subs + highlightRow(h);
-    }).join("") || '<div class="muted">得点はありませんでした</div>';
+    const rows = (m.highlights || []).filter((h) => h.kind !== "substitution" || state.matches.showSubs);
+    if (!rows.length) return '<div class="panel muted">得点や盗塁などの動きはありませんでした。</div>';
+    const board = m.board || [];
+    const top = board.find((b) => b.batting_first) || board[0] || { school_id: m.team1_id, name: m.team1_name };
+    const bottom = board.find((b) => b !== top) || { school_id: m.team2_id, name: m.team2_name };
+    const cell = (inning, half) => rows.filter((h) => h.inning === inning && h.half === half)
+      .map((h) => highlightRow(h, (half === "表" ? top : bottom).school_id)).join("");
+    const innings = [...new Set(rows.map((h) => h.inning))].sort((a, b) => a - b);
+    return `<table class="innings"><colgroup><col style="width:64px"><col><col></colgroup>
+      <thead><tr><th></th><th>${teamHtml(top.name)}<small class="muted">　表の攻撃</small></th><th>${teamHtml(bottom.name)}<small class="muted">　裏の攻撃</small></th></tr></thead>
+      <tbody>${innings.map((i) => `<tr><td class="inn">${i}回</td><td>${cell(i, "表")}</td><td>${cell(i, "裏")}</td></tr>`).join("")}</tbody></table>`;
   };
   // 交代：同じ回・同じ打席の前の交代を1つの枠に（Python の change_groups）
   const history = () => {
@@ -1814,14 +2073,13 @@ async function renderMatchDetail(content, detail) {
   const tabs = [["progress", "経過"], ["stats", "成績"], ["changes", "交代"]];
   content.innerHTML = `<div class="head"><button class="btn small" id="m-back">← 試合の一覧</button>
       <h2>${esc(m.competition_name)}　${esc(m.round_name || m.group_name)}</h2>
-      <span class="muted num">${fmtDate(m.match_date)}</span>
-      <div class="spacer"></div><button class="btn small" id="m-bracket">トーナメント表で見る</button></div>
+      <span class="muted">${fmtDate(m.match_date)}</span>
+      <div class="spacer"></div>
+      ${m.has_detail ? `<div class="tabs" role="tablist" aria-label="試合の記録">${tabs.map(([key, label]) => `<button class="tab" type="button" id="m-tab-${key}" role="tab" data-match-tab="${key}" aria-controls="m-tab-body">${label}</button>`).join("")}</div>` : ""}
+      <button class="btn small" id="m-bracket">トーナメント表で見る</button></div>
+    ${scoreboard(m, true)}
     <div class="scroll match-detail">
-      ${scoreboard(m, true)}
-      ${decisionsLine(m)}
-      ${m.has_detail ? `
-        <div class="tabs match-tabs" role="tablist" aria-label="試合の記録">${tabs.map(([key, label]) => `<button class="tab" type="button" id="m-tab-${key}" role="tab" data-match-tab="${key}" aria-controls="m-tab-body">${label}</button>`).join("")}</div>
-        <div id="m-tab-body" role="tabpanel"></div>`
+      ${m.has_detail ? '<div id="m-tab-body" role="tabpanel"></div>'
         : `<p class="muted">${m.status === "completed" ? "この試合の詳しい記録はありません。" : "まだ試合をしていません。"}</p>`}
     </div>`;
   $("m-back").addEventListener("click", () => { state.matches.detail = null; renderPage(); });
@@ -1841,26 +2099,25 @@ async function renderMatchDetail(content, detail) {
     const body = $("m-tab-body");
     body.setAttribute("aria-labelledby", `m-tab-${key}`);
     if (key === "progress") {
-      body.innerHTML = `<div class="match-stats-head"><div class="spacer"></div>
-        <label class="muted"><input type="checkbox" id="m-subs" ${state.matches.showSubs ? "checked" : ""}> 交代も表示</label></div>
-        <div class="panel match-highlights">${progress()}</div>`;
+      body.innerHTML = `<div class="stats-bar"><p class="muted">得点・盗塁・継投などの動きです。</p>
+        <label class="toggle"><input type="checkbox" id="m-subs" ${state.matches.showSubs ? "checked" : ""}>選手交代も出す</label></div>
+        ${progress()}`;
       $("m-subs").addEventListener("change", (e) => { state.matches.showSubs = e.target.checked; renderTab("progress"); });
     }
     else if (key === "changes") body.innerHTML = history();
     else {
-      body.innerHTML = `<div class="match-stats-head"><p class="muted match-note">${m.has_lineup_record
-        ? `守備の欄は守った位置の順（「打」＝代打、「走」＝代走、「守」＝守備から出場${hasDh ? "、「DH」＝指名打者、「投・DH」＝投手と打撃の兼任" : ""}）。交代した選手は元の選手の下に字下げで並べます。`
+      body.innerHTML = `<div class="stats-bar"><p class="muted">${m.has_lineup_record
+        ? `守備は守った順。打＝代打、走＝代走、守＝守備から出場${hasDh ? "、DH＝指名打者" : ""}。交代した選手は元の選手の下に並べます。`
         : "配置記録なし：この試合の打順・実守備位置は不明です。"}</p>
-        <button class="btn small" type="button" id="m-more">${more ? "基本の列だけ" : "詳しく"}</button></div>
-        ${teams.map(([team, name]) => `<div class="panel match-team"><h3>${esc(name)}</h3>${batting(team)}<div class="stat-gap"></div>${pitching(team)}</div>`).join("")}`;
+        <button class="btn small" type="button" id="m-more">${more ? "基本の列だけにする" : "すべての列を出す"}</button></div>
+        <div class="box${more ? " wide" : ""}">${teams.map(([team, name]) => `<div class="panel"><h3>${teamHtml(name)}</h3>${batting(team)}<div class="stat-gap"></div>${pitching(team)}</div>`).join("")}</div>`;
       $("m-more").addEventListener("click", () => { state.matches.more = !more; renderPage(); });
     }
     bindPlayerLinks(body);
     refreshLocation();
   };
   content.querySelectorAll("[data-match-tab]").forEach((button) => button.addEventListener("click", () => renderTab(button.dataset.matchTab)));
-  const decisions = content.querySelector("p.decisions");
-  if (decisions) bindPlayerLinks(decisions);
+  bindPlayerLinks(content.querySelector(".board.hero"));
   renderTab(state.matches.tab || "progress");
 }
 
@@ -1937,7 +2194,7 @@ async function renderSchools(content) {
       <div class="spacer"></div><span class="muted num" id="s-count"></span></div>
     <div class="body">
       <div class="grid"><div class="ghead" id="s-head"></div><div class="gscroll" id="s-scroll"><div id="s-space"></div></div></div>
-      <aside class="side school-side" id="s-side"><div class="empty">学校を選ぶと、今年度の成績が出ます。</div></aside>
+      <aside class="side school-side" id="s-side"><div class="empty">学校を選ぶと、能力と今年度の成績が出ます。</div></aside>
     </div>`;
   for (const [id, key] of [["s-pref", "pref"], ["s-owner", "owner"], ["s-result", "result"]]) {
     $(id).addEventListener("change", (e) => { f[key] = e.target.value; applySchoolFilter(); });
@@ -1983,9 +2240,9 @@ function applySchoolFilter() {
     const x = schoolValue(a, st.sortKey), y = schoolValue(b, st.sortKey);
     return (x < y ? -1 : x > y ? 1 : 0) * st.sortDir;
   });
-  $("s-count").textContent = `${st.view.length.toLocaleString()} 校`;
+  $("s-count").textContent = `${st.view.length.toLocaleString()}校`;
   $("s-head").innerHTML = SCHOOL_COLS.map(([key, label, num, title]) =>
-    `<div data-k="${key}"${title ? ` title="${esc(title)}"` : ""} class="${num ? "n" : ""} ${key === st.sortKey ? "sorted" : ""}">${label}${key === st.sortKey ? (st.sortDir > 0 ? " ▲" : " ▼") : ""}</div>`).join("");
+    `<div data-k="${key}"${title ? ` title="${esc(title)}"` : ""} class="${num ? "n" : ""} ${key === st.sortKey ? "sorted" : ""}" data-dir="${st.sortDir > 0 ? "▲" : "▼"}">${label}</div>`).join("");
   $("s-head").querySelectorAll("div").forEach((d) => d.addEventListener("click", () => {
     const key = d.dataset.k, numeric = (SCHOOL_COLS.find((c) => c[0] === key) || [])[2] || key === "best";
     st.sortDir = st.sortKey === key ? -st.sortDir : (numeric ? -1 : 1);
@@ -1994,12 +2251,6 @@ function applySchoolFilter() {
   }));
   $("s-scroll").scrollTop = 0;
   renderSchoolRows();
-}
-
-function badge(score, label) {
-  if (!label) return "";
-  const cls = score >= 3000 ? "b-top" : score >= 2000 ? "b-mid" : "";
-  return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
 
 function renderSchoolRows() {
@@ -2013,15 +2264,15 @@ function renderSchoolRows() {
     const s = st.view[i], a = s.abilities;
     const ab = (key) => a ? rankHtml(a[key]) : "…";
     html += `<div class="grow ${s.school_id === st.selected ? "sel" : ""}" style="top:${i * RH}px" data-id="${esc(s.school_id)}">
-      <div>${esc(s.prefecture)}</div><div title="${esc(s.official_name)}">${esc(s.name)}</div><div>${esc(s.ownership)}</div>
+      <div class="pf">${esc(s.prefecture)}</div><div class="nm" title="${esc(s.official_name)}">${esc(s.name)}</div><div class="ow">${esc(s.ownership)}</div>
       <div class="n">${s.members ?? "−"}</div>
       <div class="n">${ab("overall")}</div><div class="n">${ab("batting")}</div><div class="n">${ab("pitching")}</div>
       <div class="n">${ab("defense")}</div><div class="n">${ab("running")}</div>
       <div class="n">${s.reputation ? `<span class="rank r-${s.reputation}">${s.reputation}</span>` : "−"}</div>
-      <div class="n" title="実際の記録＋ゲーム内の記録">${s.koshien_summer || "−"}</div><div class="n" title="実際の記録＋ゲーム内の記録">${s.koshien_spring || "−"}</div>
+      <div class="n${s.koshien_summer ? "" : " zero"}">${s.koshien_summer || "−"}</div><div class="n${s.koshien_spring ? "" : " zero"}">${s.koshien_spring || "−"}</div>
       <div class="n">${s.wins}-${s.losses}</div>
       <div class="n">${winRate(s)}</div>
-      <div>${badge(s.best_score, s.best)}</div></div>`;
+      <div class="best ${s.best_score >= 3000 ? "national" : s.best_score >= 2000 ? "regional" : ""}" title="${esc(s.best)}">${esc(s.best)}</div></div>`;
   }
   space.innerHTML = html;
   space.querySelectorAll(".grow").forEach((r) => r.addEventListener("click", () => {
@@ -2050,13 +2301,15 @@ async function renderSchoolDetail(content, schoolId) {
   const st = state.schools;
   const d = await call("school", schoolId);
   if (!d) return;
-  content.innerHTML = `<div class="head"><button class="btn small" id="sd-back">← 学校の一覧</button>
-      <h2>${esc(d.name)}</h2><span class="muted">${esc(d.prefecture)}・${esc(d.ownership)}　${esc(d.official_name)}</span>
-      ${d.reputation_rank ? `<span class="muted">評判</span><span class="rank r-${d.reputation_rank}">${d.reputation_rank}</span>` : ""}
-      <div class="spacer"></div><button class="btn small" id="sd-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、この学校の全年度の試合・個人成績・戦力・監督などをフォルダに書き出します">AI分析用に出力</button>
+  content.innerHTML = `<div class="profile ${segClass("", "")}"><div class="profile-top"><button class="btn small" id="sd-back">← 学校の一覧</button>
+      <h2>${esc(d.name)}</h2>
+      <div class="facts"><span>${esc(d.prefecture)}・${esc(d.ownership)}</span>${d.official_name !== d.name ? `<span>${esc(d.official_name)}</span>` : ""}
+        ${d.coach ? `<span>監督 <button class="link" data-coach="${esc(d.coach.coach_id)}">${esc(d.coach.display_name)}</button>（${d.coach.age}歳・在任${d.coach.tenure_years}年目）</span>` : ""}</div>
+      <div class="spacer"></div>
+      <div class="marks">${d.abilities ? `<span>総合${rankHtml(d.abilities.overall)}</span>` : ""}${d.reputation_rank ? `<span>評判<span class="rank r-${d.reputation_rank}">${d.reputation_rank}</span></span>` : ""}</div>
+      <button class="btn small ghost" id="sd-ai" title="AI（ChatGPT・Claudeなど）に読ませる形で、この学校の全年度の試合・個人成績・戦力・監督などをフォルダに書き出します">AI分析用に出力</button>
       <button class="btn small" id="sd-edit">編集…</button></div>
-    ${d.coach ? `<div class="head"><span class="muted">監督</span><span><button class="link" data-coach="${esc(d.coach.coach_id)}">${esc(d.coach.display_name)}</button>　${d.coach.age}歳（在任${d.coach.tenure_years}年目）</span></div>` : ""}
-    <div class="dtabs">${SCHOOL_TABS.filter(([k]) => k !== "coaches" || d.coach).map(([k, l]) => `<button class="dtab ${st.tab === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
+    <div class="tabs">${SCHOOL_TABS.filter(([k]) => k !== "coaches" || d.coach).map(([k, l]) => `<button class="tab dtab ${st.tab === k ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div></div>
     <div class="scroll" id="sd-body"></div>`;
   bindCoachLinks(content);
   $("sd-back").addEventListener("click", () => { st.detail = null; renderPage(); });
@@ -2064,7 +2317,7 @@ async function renderSchoolDetail(content, schoolId) {
   $("sd-ai").addEventListener("click", () => exportAi("school", { school_id: schoolId }));
   content.querySelectorAll(".dtab").forEach((b) => b.addEventListener("click", () => { st.tab = b.dataset.k; renderPage(); }));
   const body = $("sd-body");
-  if (st.tab === "overview") body.innerHTML = schoolOverview(d);
+  if (st.tab === "overview") await drawOverview(body, d);
   if (st.tab === "yearly") body.innerHTML = schoolYearly(d);
   if (st.tab === "koshien") {
     body.innerHTML = schoolKoshien(d);
@@ -2124,14 +2377,15 @@ async function renderCoach(content, target) {
   if (!d || state.page !== "schools" || state.schools.coach !== target) return;
   const current = d.current_school;
   const record = d.official_record;
-  content.innerHTML = `<div class="head"><button class="btn small" id="c-back">← 学校へ戻る</button><h2>${esc(d.name)}</h2><span>${esc(d.status)}</span></div>
-    <div class="scroll"><div class="panel"><h3>人物・現在の所属</h3>
-      <p title="年齢と在任年目は年度で数えます">${d.age}歳（${d.birth_year}年生まれ）${d.retired_on ? `　退任日 ${fmtDate(d.retired_on, { year: true })}` : ""}</p>
-      <p>${current ? `<button class="link" data-coach-school="${esc(current.school_id)}">${esc(current.name)}</button>　${d.appointment_year}年就任・在任${d.tenure_years}年目` : "現在の所属なし"}</p>
-</div>
-      <div class="panel"><h3>能力・采配傾向（1〜100）</h3><table class="list">${d.abilities.map((a) => `<tr><th>${esc(a.label)}</th><td class="n">${a.value}</td><td>${esc(a.description)}</td></tr>`).join("")}</table></div>
-      <div class="panel"><h3>指揮した公式戦</h3><p>${record.wins}勝 ${record.losses}敗（${record.games}試合）</p>
-      <p class="muted note">${fmtDate(record.from_date, { year: true })}以降の試合を、試合日の所属で数えます（不戦勝・不戦敗は除く）。</p></div>
+  const lean = (v) => v >= 50 ? `left:50%;width:${(v - 50)}%` : `left:${v}%;width:${50 - v}%`;
+  content.innerHTML = `<div class="profile flat"><div class="profile-top"><button class="btn small" id="c-back">← 学校へ戻る</button><h2>${esc(d.name)}</h2>
+      <div class="facts"><span>${esc(d.status)}の監督</span><span title="年齢と在任年目は年度で数えます">${d.age}歳（${d.birth_year}年生まれ）</span>
+        <span>${current ? `<button class="link" data-coach-school="${esc(current.school_id)}">${esc(current.name)}</button>　${d.appointment_year}年就任・在任${d.tenure_years}年目` : "現在の所属なし"}</span>
+        ${d.retired_on ? `<span>退任日 ${fmtDate(d.retired_on, { year: true })}</span>` : ""}</div><div class="spacer"></div>
+      <div class="marks"><span title="${fmtDate(record.from_date, { year: true })}以降の試合を、試合日の所属で数えます（不戦勝・不戦敗は除く）">指揮した公式戦 <b class="num">${record.wins}勝${record.losses}敗</b></span></div></div></div>
+    <div class="scroll">
+      <div class="panel"><h3>能力・采配傾向<small class="muted">1〜100。中央の線が50</small></h3>${d.abilities.map((a) => `<div class="lean"><span>${esc(a.label)}</span>
+        <div class="track50"><i style="${lean(a.value)}"></i></div><span class="v">${a.value}</span><span class="d">${esc(a.description)}</span></div>`).join("")}</div>
       ${coachTournamentView(d.tournament_record, d.simulation_start)}
       <div class="panel"><h3>在任・異動履歴</h3>${tenureTable(d.periods, false)}${tenureNote(d)}</div></div>`;
   $("c-back").addEventListener("click", () => {
@@ -2156,11 +2410,12 @@ function coachTournamentView(data, start) {
     <tr><th>大会区分</th><th class="n" title="本大会の最初の試合を指揮した回数。全国大会だけ数え、ほかは「−」">出場回数</th><th class="n" title="決勝を指揮して優勝した回数。途中で交代すると「出場0回・優勝1回」もあります">優勝回数</th><th>最高成績</th></tr>
     ${data.summary.map((r) => `<tr><td>${esc(r.label)}</td><td class="n" ${r.appearances === null ? 'title="全国大会以外は出場回数を数えません"' : ""}>${r.appearances ?? "−"}</td><td class="n">${r.championships}</td><td>${esc(r.best_finish || "−")}</td></tr>`).join("")}</table>
     <p class="muted note">同じ大会は1回まで。${fmtDate(start, { year: true })}より前と、不戦で決まった成績は数えません。</p>
-    <table class="list"><tr><th>大会年度</th><th>大会</th><th>学校</th><th>本人の記録</th><th>出場の確認日</th><th>成績の決定日</th></tr>
+    ${data.records.length ? "" : '<p class="muted">確認できる大会実績はまだありません。</p>'}
+    <table class="list"${data.records.length ? "" : " hidden"}><tr><th>大会年度</th><th>大会</th><th>学校</th><th>本人の記録</th><th>出場の確認日</th><th>成績の決定日</th></tr>
     ${data.records.map((r) => `<tr><td>${link(r, `${r.school_year}年度`)}</td><td>${link(r, r.competition_name)}</td><td>${school(r)}</td>
       <td>${link(r, [r.appearance ? "出場" : "", r.personal_finish || ""].filter(Boolean).join("・"))}</td>
       <td>${r.appearance ? fmtDate(r.first_game_date, { year: true }) : "−"}</td><td>${r.personal_finish ? fmtDate(r.decision_date, { year: true }) : "−"}</td></tr>`).join("")}</table>
-    ${data.records.length ? "" : '<p class="muted">確認できる大会実績はまだありません。</p>'}</div>
+    </div>
     <details class="panel coach-references"><summary>所属校に関係する参考記録（本人の実績には加算しない）</summary>
     <p class="muted note">在任中に開かれた大会での、所属校の公式の成績です。</p>
     <table class="list"><tr><th>大会年度</th><th>大会</th><th>学校</th><th>区分</th><th>決着</th><th>学校の最終成績</th></tr>
@@ -2249,24 +2504,52 @@ function unionNote(r) {
   return ` <small class="union">連合（${r.union.map((u) => esc(u.name)).join("・")}）</small>`;
 }
 
-function schoolOverview(d) {
+// 能力の1行：名前・棒・ランク・値。棒の幅は学校はランクの境目（abilityScale）、選手・監督は1〜100
+function abilityLine(label, rank, width, value, lead = false) {
+  return `<div class="abil${rank ? ` r-${rank}` : ""}${lead ? " lead" : ""}"><span>${esc(label)}</span><div class="meter"><i style="width:${Math.round(width * 100)}%"></i></div>${
+    rank ? `<span class="rank r-${rank}">${rank}</span><span class="v">${value}</span>` : `<span class="v wide">${value}</span>`}</div>`;
+}
+
+// 概要：左に能力、中央に今年度の戦いぶり（大会ごとの勝ち上がり）、右に甲子園と主力の選手
+async function drawOverview(body, d) {
+  const side = await call("school_side", d.school_id);
+  if (!side) return;
   const a = d.abilities;
-  const bars = a ? ABILITY_LABELS.map(([k, l]) =>
-    `<span>${l}</span><div class="bar"><div style="width:${Math.round(abilityScale(a[k]) * 100)}%"></div></div><span>${rankHtml(a[k])}</span>`).join("")
-    : '<span class="muted">能力は選手で試合をしているときに出ます</span>';
-  const rows = d.this_year.map((r) => `<tr><td>${esc(r.competition_name)}${unionNote(r)}</td><td class="n">${r.wins}-${r.losses}</td><td>${badge(r.score, r.finish)}</td></tr>`).join("");
-  return `<div class="split">
-    <div class="panel"><h3>能力</h3>${a ? `<div class="radar-row">${abilityRadar(a)}
-      <div class="overall-rank"><span>総合</span>${rankHtml(a.overall)}</div></div>` : ""}<div class="bars">${bars}</div></div>
-    <div class="panel"><h3>${d.school_year}年度の成績</h3>${rows ? `<table class="list"><tr><th>大会</th><th class="n">勝敗</th><th>成績</th></tr>${rows}</table>` : '<div class="muted">まだ試合をしていません</div>'}</div>
+  const seg = Object.fromEntries(d.this_year.map((r) => [r.competition_name, r]));
+  const road = side.results.map((r) => {
+    const info = seg[r.competition_name] || {};
+    return `<div class="road ${segClass(info.segment, r.competition_name)}"><div><b>${esc(r.competition_name)}</b>${unionNote(r)}${finishBadge(r.finish)}<span class="muted num">${r.wins}勝${r.losses}敗</span></div>
+      <div class="road-games">${r.games.map((g) => `<button type="button" class="${g.won ? "won" : "lost"}" data-cid="${esc(g.competition_id)}" data-mid="${esc(g.match_id)}" title="${esc(`${g.round_name} ${g.opponent_name}`)}">
+        <small>${esc(g.round_name)}</small><span><b>${esc(g.opponent_name)}</b><i>${g.score === null ? (g.won ? "○" : "●") : `${g.score}-${g.opponent_score}`}</i></span></button>`).join("")}</div></div>`;
+  }).join("");
+  const koshien = [["夏", "summer"], ["春", "spring"]].map(([label, key]) => {
+    const t = d.koshien[key].total;
+    return `<b>${label} ${t.appearances}回</b><small>${t.appearances ? `${t.wins}勝${t.losses}敗・最高${esc(t.best || "—")}${t.championships ? `（優勝${t.championships}回）` : ""}<br>最近の出場は${t.last_year}年` : "出場なし"}</small>`;
+  }).join("");
+  // 主力：打席の多い打者・投球回の多い投手（今年度の公式戦）
+  const top = (key, n) => d.members.filter((m) => m.stats[key]).sort((x, y) => y.stats[key] - x.stats[key]).slice(0, n);
+  const pitchers = top("outs", 3), batters = top("plate_appearances", 9).sort((x, y) => (y.stats.average ?? 0) - (x.stats.average ?? 0)).slice(0, 5);
+  const star = (m, value) => `<tr><td>${playerLink(d.school_id, m.player_id, m.name)}</td><td class="muted">${m.grade}年・${esc(m.position)}</td>${value}</tr>`;
+  const stars = (pitchers.length || batters.length) ? `<div class="panel"><h3>主力の選手<small class="muted">今年度の公式戦</small></h3><table class="list stars">
+      ${pitchers.map((m) => star(m, `<td class="n">防御率 ${m.stats.era === null ? "−" : m.stats.era.toFixed(2)}</td><td class="n muted">${fmtInnings(m.stats.outs)}回</td>`)).join("")}
+      ${batters.map((m) => star(m, `<td class="n">打率 ${fmtAvg(m.stats.average)}</td><td class="n muted">${m.stats.home_runs ? `${m.stats.home_runs}本` : ""}</td>`)).join("")}</table></div>` : "";
+  body.innerHTML = `<div class="trio">
+    <div class="panel"><h3>能力<small class="muted">今の部員から</small></h3>${a ? `<div class="radar-row">${abilityRadar(a)}
+      <div class="overall-rank"><span>総合</span>${rankHtml(a.overall)}</div></div>
+      ${ABILITY_LABELS.filter(([k]) => k !== "overall").map(([k, l]) => abilityLine(l, rankOf(a[k]), abilityScale(a[k]), Math.round(a[k]), ["batting", "pitching", "defense", "running"].includes(k))).join("")}`
+      : '<p class="muted">能力は選手で試合をしているときに出ます。</p>'}</div>
+    <div class="panel"><h3>${d.school_year}年度の戦いぶり</h3>${road || '<p class="muted">まだ試合をしていません。</p>'}</div>
+    <div><div class="panel"><h3>甲子園<small class="muted">実際の記録＋ゲーム</small></h3><div class="koshien-lines">${koshien}</div></div>${stars}</div>
   </div>`;
+  body.querySelectorAll(".road-games button").forEach((b) => b.addEventListener("click", () => openMatch(side.school_year, b.dataset.cid, b.dataset.mid)));
+  bindPlayerLinks(body);
 }
 
 // 能力のレーダーチャート（ミート・長打・走力・守備・エース・投手層）。総合は横に大きく出す
 const RADAR_AXES = [["contact", "ミート"], ["power", "長打"], ["running", "走力"], ["defense", "守備"], ["ace", "エース"], ["pitching_depth", "投手層"]];
 
 function abilityRadar(a) {
-  const size = 260, center = size / 2, radius = 88;
+  const size = 250, center = size / 2, radius = 88;
   const point = (i, r) => {
     const angle = -Math.PI / 2 + (i * 2 * Math.PI) / RADAR_AXES.length;
     return [center + Math.cos(angle) * r, center + Math.sin(angle) * r];
@@ -2285,7 +2568,7 @@ function abilityRadar(a) {
 function schoolYearly(d) {
   const cell = (part) => part.best ? `${esc(part.best)}<span class="muted num">　${part.wins}-${part.losses}</span>` : '<span class="muted">−</span>';
   return `<div class="panel"><table class="list"><tr><th>年度</th><th>春</th><th>夏</th><th>秋</th><th class="n">勝敗</th></tr>
-    ${d.yearly.map((y) => `<tr><td class="num">${y.school_year}</td><td>${cell(y.spring)}</td><td>${cell(y.summer)}</td><td>${cell(y.autumn)}</td><td class="n">${y.wins}-${y.losses}</td></tr>`).join("")}
+    ${d.yearly.map((y) => `<tr><td class="num">${y.school_year}年度</td><td>${cell(y.spring)}</td><td>${cell(y.summer)}</td><td>${cell(y.autumn)}</td><td class="n">${y.wins}-${y.losses}</td></tr>`).join("")}
   </table></div>`;
 }
 
@@ -2311,7 +2594,7 @@ function schoolKoshien(d) {
     const row = (name, p) => `<tr><td>${name}</td><td class="n">${p ? p.appearances : 0}</td><td class="n">${record(p)}</td>
       <td class="n">${champs(p)}</td><td>${best(p)}</td><td class="num">${years(p)}</td></tr>`;
     return `<div class="panel"><h3>${label}</h3>
-      <div class="stats"><div class="stat"><b>${t.appearances}</b><span>出場回数</span></div>
+      <div class="stats"><div class="stat"><b>${t.appearances}回</b><span>出場回数</span></div>
         <div class="stat"><b>${record(t)}</b><span>通算勝敗</span></div>
         <div class="stat"><b>${champs(t)}</b><span>優勝</span></div>
         <div class="stat"><b>${best(t)}</b><span>最高成績</span></div>
@@ -2320,7 +2603,7 @@ function schoolKoshien(d) {
         ${row(`実際の記録（${until}まで）`, k.actual)}
         ${row("ゲーム内の記録", k.game)}
       </table>
-      ${k.entries.length ? `<h4>ゲームの中の出場</h4><table class="list zebra koshien-entries"><thead><tr><th>年</th><th>回数（実際の記録＋ゲーム）</th><th>成績</th></tr></thead><tbody>
+      ${k.entries.length ? `<h3 class="sub">ゲームの中の出場</h3><table class="list zebra koshien-entries"><thead><tr><th>年</th><th>回数（実際の記録＋ゲーム）</th><th>成績</th></tr></thead><tbody>
         ${k.entries.map((e) => `<tr><td class="num"><button class="link" data-koshien-year="${e.school_year}" data-koshien-cid="${esc(e.competition_id)}">${e.year}年</button></td>
           <td>${basisTag(e.basis_label)}${countTag(e.label)}${e.champion_label ? ` ${countTag(e.champion_label)}` : ""}</td><td>${finishBadge(e.finish)}</td></tr>`).join("")}</tbody></table>` : ""}</div>`;
   };
@@ -2370,8 +2653,8 @@ function drawMembers(body, d) {
   const bench = d.bench ? `　ベンチ入り（${esc(d.bench.competition)}）◎ ${d.bench.count}人` : "";
   const shown = (m) => !filter || (filter === "bench" ? m.bench : String(m.grade) === filter);
   const head = `<div class="member-head"><span>部員 ${d.members.length}人（${grades}）${bench}</span>
-    <span class="spacer"></span>${MEMBER_FILTERS.filter(([v]) => v !== "bench" || d.bench).map(([v, label]) =>
-      `<button class="chip${v === filter ? " on" : ""}" data-mf="${v}">${label}</button>`).join("")}</div>`;
+    <span class="spacer"></span><div class="chips">${MEMBER_FILTERS.filter(([v]) => v !== "bench" || d.bench).map(([v, label]) =>
+      `<button class="chip${v === filter ? " on" : ""}" data-mf="${v}">${label}</button>`).join("")}</div></div>`;
   body.innerHTML = head + MEMBER_TABLES.map(([id, title, pick, cols]) => {
     const sort = sorts[id];
     const rows = d.members.filter((m) => pick(m) && shown(m));
@@ -2379,7 +2662,7 @@ function drawMembers(body, d) {
       const col = cols.find((c) => c[0] === sort.key);
       rows.sort((a, b) => { const x = col[2](a), y = col[2](b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir; });
     }
-    return `<div class="panel"><h3>${title}<small class="muted">　${rows.length}人・成績は今年度の公式戦</small></h3><table class="list members">
+    return `<div class="panel"><h3>${title}<small class="muted">${rows.length}人。成績は今年度の公式戦</small></h3><table class="list members">
       <tr>${cols.map(([key, label, , , num]) => `<th class="sortable${num ? " n" : ""}${sort && sort.key === key ? " sorted" : ""}" data-table="${id}" data-k="${key}">${label}${sort && sort.key === key ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>
       ${rows.map((m) => `<tr>${cols.map(([, , , cell, num]) => `<td${num ? ' class="n"' : ""}>${cell(m, d)}</td>`).join("")}</tr>`).join("")}
     </table></div>`;
@@ -2417,7 +2700,7 @@ function playerLink(schoolId, playerId, name, year = null) {
 }
 
 function bindPlayerLinks(root) {
-  root.querySelectorAll(".link[data-player]").forEach((a) => a.addEventListener("click", () =>
+  root.querySelectorAll("[data-player]").forEach((a) => a.addEventListener("click", () =>
     openPlayer(a.dataset.playerSchool, a.dataset.player, a.dataset.playerYear ? Number(a.dataset.playerYear) : null)));
 }
 
@@ -2442,12 +2725,17 @@ async function renderPlayer(content, target) {
   const p = await call("player", target.school, target.id, ...(target.year ? [target.year] : []));
   if (!p) return;
   const hands = `${HANDS[p.throws] || p.throws}投${HANDS[p.bats] || p.bats}打${p.trait ? `・${esc(p.trait)}` : ""}`;
-  const abilities = p.abilities.length ? `<table class="list">${p.abilities.map((a) => `<tr><td>${esc(a.label)}</td>${abilityCell(a)}</tr>`).join("")}</table>`
-    : '<div class="muted">今の能力は在学中の選手だけ出ます。</div>';
-  const aptitudes = p.aptitudes.length ? `<h3 style="margin-top:12px">守備位置の適性</h3><table class="list aptitudes"><tr>${p.aptitudes.map((x) => `<th class="n">${esc(x.label)}</th>`).join("")}</tr>
-    <tr>${p.aptitudes.map((x) => abilityCell(x)).join("")}</tr></table>` : "";
-  const pitches = p.pitches.length ? `<h3 style="margin-top:12px">変化球</h3><table class="list"><tr><th>球種</th><th class="n">質</th><th class="n">制球</th><th class="n">割合</th></tr>
-    ${p.pitches.map((x) => `<tr><td>${esc(x.label)}</td><td class="n">${x.quality}</td><td class="n">${x.command}</td><td class="n">${x.usage}%</td></tr>`).join("")}</table>` : "";
+  const group = (key, title) => {
+    const items = p.abilities.filter((x) => x.group === key);
+    // 球速は1〜100ではないので、110〜155km/hを棒の幅にする
+    return items.length ? `<h3 class="sub">${title}</h3>${items.map((x) => x.rank ? abilityLine(x.label, x.rank, x.value / 100, x.value)
+      : abilityLine(x.label, "", Math.max(0, Math.min(1, (x.value - 110) / 45)), `${x.value}km/h`)).join("")}` : "";
+  };
+  const isPitcher = p.abilities.some((x) => x.group === "pitcher") && p.position === "投";
+  const abilities = p.abilities.length ? (isPitcher ? group("pitcher", "投球") + group("batter", "打撃・走塁・守備") : group("batter", "打撃・走塁・守備") + group("pitcher", "投球"))
+    : '<p class="muted">今の能力は在学中の選手だけ出ます。</p>';
+  const pitches = p.pitches.length ? `<div class="panel"><h3>球種</h3><table class="list"><tr><th>球種</th><th class="n">質</th><th class="n">制球</th><th class="n">割合</th></tr>
+    ${p.pitches.map((x) => `<tr><td>${esc(x.label)}</td><td class="n">${x.quality}</td><td class="n">${x.command}</td><td class="n">${x.usage}%</td></tr>`).join("")}</table></div>` : "";
   const trend = p.trend.length ? `<table class="list"><tr><th>能力</th>${p.trend.map((t) => `<th class="n">${t.grade}年 ${esc(t.label)}<br><small class="muted">${t.school_year}年度</small></th>`).join("")}</tr>
     ${p.trend_keys.map((k) => `<tr><td>${esc(k.label)}</td>${p.trend.map((t) => abilityCell(t.values[k.key])).join("")}</tr>`).join("")}</table>`
     : '<div class="muted">まだ記録がありません。</div>';
@@ -2455,38 +2743,53 @@ async function renderPlayer(content, target) {
   const pit = p.seasons.filter((s) => s.pitching);
   const batting = bat.length ? `<table class="list"><tr><th>年度</th><th class="n">試合</th><th class="n">打席</th><th class="n">打数</th><th class="n">安打</th><th class="n">本塁打</th><th class="n">打点</th><th class="n">四球</th><th class="n">三振</th><th class="n">盗塁</th><th class="n">盗塁死</th><th class="n">牽制死</th><th class="n">併殺打</th><th class="n">失策</th><th class="n">打率</th></tr>
     ${bat.map((s) => { const b = s.batting; return `<tr><td>${s.school_year}年度（${s.grade}年）</td><td class="n">${b.games}</td><td class="n">${b.plate_appearances}</td><td class="n">${b.at_bats}</td><td class="n">${b.hits}</td><td class="n">${b.home_runs}</td><td class="n">${b.rbi}</td><td class="n">${b.walks}</td><td class="n">${b.strikeouts}</td><td class="n">${b.stolen_bases}</td><td class="n">${b.caught_stealing || 0}</td><td class="n">${b.picked_off || 0}</td><td class="n">${b.grounded_into_double_plays || 0}</td><td class="n">${b.errors || 0}</td><td class="n">${b.average}</td></tr>`; }).join("")}</table>`
-    + (bat.some((s) => s.batting.catcher_steal_attempts || s.batting.passed_balls) ? `<h3 style="margin-top:12px">捕手（盗塁阻止・捕逸）</h3><table class="list"><tr><th>年度</th><th class="n">企図数</th><th class="n">阻止数</th><th class="n">阻止率</th><th class="n">捕逸</th></tr>
+    + (bat.some((s) => s.batting.catcher_steal_attempts || s.batting.passed_balls) ? `<h3 class="sub">捕手（盗塁阻止・捕逸）</h3><table class="list"><tr><th>年度</th><th class="n">企図数</th><th class="n">阻止数</th><th class="n">阻止率</th><th class="n">捕逸</th></tr>
     ${bat.filter((s) => s.batting.catcher_steal_attempts || s.batting.passed_balls).map((s) => { const b = s.batting; return `<tr><td>${s.school_year}年度（${s.grade}年）</td><td class="n">${b.catcher_steal_attempts}</td><td class="n">${b.catcher_caught_stealing}</td><td class="n">${b.catcher_steal_attempts ? (b.catcher_caught_stealing / b.catcher_steal_attempts).toFixed(3).replace(/^0/, "") : "−"}</td><td class="n">${b.passed_balls || 0}</td></tr>`; }).join("")}</table>` : "")
-    + `<h3 style="margin-top:12px">左右別・代打</h3><table class="list"><tr><th>年度</th><th class="n">対右投手</th><th class="n">対左投手</th><th class="n">代打</th></tr>
+    + `<h3 class="sub">左右別・代打</h3><table class="list"><tr><th>年度</th><th class="n">対右投手</th><th class="n">対左投手</th><th class="n">代打</th></tr>
     ${bat.map((s) => { const b = s.batting; return `<tr><td>${s.school_year}年度（${s.grade}年）</td><td class="n">${b.vs_rhp_average}<small class="muted">（${b.vs_rhp_hits || 0}/${b.vs_rhp_at_bats || 0}）</small></td><td class="n">${b.vs_lhp_average}<small class="muted">（${b.vs_lhp_hits || 0}/${b.vs_lhp_at_bats || 0}）</small></td><td class="n">${b.pinch_hit_at_bats ? `${b.pinch_hit_average}<small class="muted">（${b.pinch_hit_hits}/${b.pinch_hit_at_bats}）</small>` : "−"}</td></tr>`; }).join("")}</table>`
     : '<div class="muted">公式戦の打席はまだありません。</div>';
-  const pitching = pit.length ? `<h3 style="margin-top:12px">投手</h3><table class="list"><tr><th>年度</th><th class="n">登板</th><th class="n">投球回</th><th class="n">球数</th><th class="n">被安打</th><th class="n">失点</th><th class="n">自責</th><th class="n">四球</th><th class="n">三振</th><th class="n">暴投</th><th class="n">失策</th><th class="n">防御率</th><th class="n">被打率 対右打者</th><th class="n">対左打者</th></tr>
+  const pitching = pit.length ? `<h3 class="sub">投手</h3><table class="list"><tr><th>年度</th><th class="n">登板</th><th class="n">投球回</th><th class="n">球数</th><th class="n">被安打</th><th class="n">失点</th><th class="n">自責</th><th class="n">四球</th><th class="n">三振</th><th class="n">暴投</th><th class="n">失策</th><th class="n">防御率</th><th class="n">被打率 対右打者</th><th class="n">対左打者</th></tr>
     ${pit.map((s) => { const x = s.pitching; return `<tr><td>${s.school_year}年度（${s.grade}年）</td><td class="n">${x.games}</td><td class="n">${esc(x.innings)}</td><td class="n">${x.pitches}</td><td class="n">${x.hits_allowed}</td><td class="n">${x.runs_allowed}</td><td class="n">${x.earned_runs}</td><td class="n">${x.walks}</td><td class="n">${x.strikeouts}</td><td class="n">${x.wild_pitches || 0}</td><td class="n">${x.errors || 0}</td><td class="n">${x.era}</td><td class="n">${x.vs_rhb_average}</td><td class="n">${x.vs_lhb_average}</td></tr>`; }).join("")}</table>` : "";
-  content.innerHTML = `<div class="head"><button class="btn small" id="p-back">← ${target.fromMatch ? "試合へ戻る" : esc(p.school_name)}</button>
-      <h2>${esc(p.name)}</h2><span class="muted">${esc(p.school_name)}　${p.status === "在学" ? `${p.grade}年` : esc(p.status)}・${esc(p.position)}・${hands}</span>
-      ${injuryBadge(p.injury)}${fatigueBadge(p.fatigue)}${p.edit ? '<div class="spacer"></div><button class="btn small" id="p-edit">能力を編集…</button>' : ""}</div>
+  const enrolled = p.status === "在学";
+  content.innerHTML = `<div class="profile flat"><div class="profile-top"><button class="btn small" id="p-back">← ${target.fromMatch ? "試合へ戻る" : esc(p.school_name)}</button>
+      <h2>${esc(p.name)}</h2>
+      <div class="facts"><span><button class="link" id="p-school">${esc(p.school_name)}</button>　${enrolled ? `${p.grade}年` : esc(p.status)}</span><span><b>${esc(p.position)}</b>　${hands}</span>
+        <span>${esc(p.hometown)}出身</span><span>${p.entry_year}年入学</span>${p.growth_type ? `<span>成長の型 ${esc(p.growth_type)}</span>` : ""}</div>
+      ${injuryBadge(p.injury)}${fatigueBadge(p.fatigue)}<div class="spacer"></div>${p.edit ? '<button class="btn small" id="p-edit">能力を編集…</button>' : ""}</div></div>
     <div class="scroll">
-      <div class="stats" style="grid-template-columns:repeat(4,1fr)">
-        <div class="stat"><b>${esc(p.hometown)}</b><span>出身</span></div>
-        <div class="stat"><b>${p.entry_year}年</b><span>入学</span></div>
-        <div class="stat"><b>${p.status === "在学" ? `${p.grade}年` : esc(p.status)}</b><span>学年</span></div>
-        <div class="stat"><b>${esc(p.growth_type) || "−"}</b><span>成長の型</span></div>
+      <div class="trio">
+        <div class="panel"><h3>今の能力</h3>${abilities}</div>
+        <div>
+          <div class="panel"><h3>学年ごとの能力の推移</h3>${trend}</div>
+          <div class="panel"><h3>怪我の履歴</h3>${p.injuries.length
+            ? `<table class="list"><tr><th>重さ</th><th>休み始めた日</th><th>復帰（見込み）</th><th class="n">日数</th></tr>
+              ${p.injuries.map((i) => `<tr><td>${esc(i.label)}</td><td>${fmtDate(i.start)}</td><td>${fmtDate(i.return_date)}</td><td class="n">${i.days}</td></tr>`).join("")}</table>`
+            : '<p class="muted note">怪我はしていません。</p>'}</div>
+        </div>
+        <div>${p.aptitudes.length ? `<div class="panel"><h3>守備位置の適性</h3>${fieldChart(p.aptitudes, p.position)}</div>` : ""}${pitches}</div>
       </div>
-      <div class="cols">
-        <div class="panel"><h3>今の能力</h3>${abilities}${aptitudes}${pitches}</div>
-        <div class="panel"><h3>学年ごとの能力の推移</h3>${trend}</div>
-      </div>
-      <div class="panel" style="margin-top:14px"><h3>成績（公式戦）</h3>${batting}${pitching}</div>
-      <div class="panel" style="margin-top:14px"><h3>怪我の履歴</h3>${p.injuries.length
-        ? `<table class="list"><tr><th>重さ</th><th>休み始めた日</th><th>復帰（見込み）</th><th class="n">日数</th></tr>
-          ${p.injuries.map((i) => `<tr><td>${esc(i.label)}</td><td>${fmtDate(i.start)}</td><td>${fmtDate(i.return_date)}</td><td class="n">${i.days}</td></tr>`).join("")}</table>`
-        : '<div class="muted">怪我はしていません。</div>'}</div>
+      <div class="panel" style="margin-top:14px"><h3>成績（公式戦）</h3><div style="overflow-x:auto">${batting}${pitching}</div></div>
     </div>`;
+  $("p-school").addEventListener("click", () => openSchool(target.school));
   if (p.edit) $("p-edit").addEventListener("click", () => editPlayer(p));
   $("p-back").addEventListener("click", () => {
     if (target.fromMatch) return goHistory(nav.back, nav.forward);
     state.schools.player = null; state.schools.tab = "members"; renderPage();
   });
+}
+
+// 守備位置の適性：グラウンドの上に、守備位置ごとのランクと値を置く。主な守備位置は塗りつぶす
+const FIELD_SPOTS = { P: [150, 146], C: [150, 214], "1B": [219, 140], "2B": [186, 102], "3B": [81, 140], SS: [114, 102], LF: [62, 66], CF: [150, 36], RF: [238, 66] };
+function fieldChart(items, position) {
+  const spots = items.filter((x) => FIELD_SPOTS[x.key]).map((x) => {
+    const [cx, cy] = FIELD_SPOTS[x.key];
+    const rank = x.rank || "G";
+    return `<g class="r-${rank}"><title>${esc(x.label)} ${x.value}</title><circle class="${x.label === position ? "main" : ""}" cx="${cx}" cy="${cy}" r="14"/>
+      <text class="fr" x="${cx}" y="${cy + 5.5}">${rank}</text><text class="fl" x="${cx}" y="${cy + 27}">${esc(x.label)} ${x.value}</text></g>`;
+  }).join("");
+  return `<svg class="field" viewBox="0 0 300 246" width="300" height="246" role="img" aria-label="守備位置の適性">
+    <path class="grass" d="M150 222L8 80Q150 -74 292 80Z"/><path class="dirt" d="M150 224L66 140Q150 50 234 140Z"/>
+    <path class="grass" d="M150 196L101 147L150 98L199 147Z"/><path class="chalk" d="M150 214L18 82M150 214L282 82"/>${spots}</svg>`;
 }
 
 async function editPlayer(p) {
@@ -2535,11 +2838,11 @@ async function schoolGames(body, d) {
   st.gamesYear = st.gamesYear && d.years.includes(st.gamesYear) ? st.gamesYear : d.school_year;
   const data = await call("school_matches", d.school_id, st.gamesYear);
   if (!data) return;
-  body.innerHTML = `<div class="head" style="padding:0 0 10px;border:0"><select id="sg-year">${d.years.map((y) => `<option value="${y}" ${y === st.gamesYear ? "selected" : ""}>${y}年度</option>`).join("")}</select></div>
-    <div class="panel"><table class="list"><tr><th>日</th><th>大会</th><th>回戦</th><th>相手</th><th></th><th class="n">スコア</th></tr>
+  body.innerHTML = `<div class="member-head"><select id="sg-year" aria-label="年度">${d.years.map((y) => `<option value="${y}" ${y === st.gamesYear ? "selected" : ""}>${y}年度</option>`).join("")}</select></div>
+    <div class="panel"><table class="list"><tr><th>日</th><th>大会</th><th>回戦</th><th>相手</th><th>勝敗</th><th class="n">スコア</th><th></th></tr>
     ${data.matches.map((m) => `<tr class="click" data-year="${m.school_year}" data-cid="${esc(m.competition_id)}" data-id="${esc(m.match_id)}">
       <td class="num">${fmtDate(m.match_date)}</td><td>${esc(m.competition_name)}${m.union_name ? `<br><small class="union">連合（${esc(m.union_name)}）</small>` : ""}</td><td>${esc(m.round_name)}</td>
-      <td>${esc(m.opponent_name)}</td><td class="${m.won ? "w" : ""}">${m.won ? "○" : "●"}</td><td class="n">${m.score}-${m.opponent_score}${calledTag(m)}</td></tr>`).join("")
+      <td>${esc(m.opponent_name)}</td><td class="${m.won ? "mark-w" : "mark-l"}">${m.won ? "○" : "●"}</td><td class="n">${m.score}-${m.opponent_score}</td><td class="muted">${esc(m.called || "")}</td></tr>`).join("")
       || '<tr><td class="muted">試合はありません</td></tr>'}</table></div>`;
   $("sg-year").addEventListener("change", (e) => { st.gamesYear = Number(e.target.value); renderPage(); });
   body.querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", () =>
@@ -2601,14 +2904,11 @@ function ask({ title, body = "", input = null, ok = "OK", mount = null, submit =
 }
 
 async function renderSaves(content) {
-  content.innerHTML = `<div class="head"><h2>セーブ</h2><div class="spacer"></div>
+  content.innerHTML = `<div class="head"><h2>セーブ</h2>
+      <span class="muted">${state.noSession ? "遊ぶセーブを読み込むか、新しく始めてください。" : "日付を進めるたびに自動でセーブしています。"}</span><div class="spacer"></div>
       <button class="btn" id="sv-save" type="button">今すぐセーブ</button>
       <button class="btn primary" id="sv-new" type="button">新しく始める…</button></div>
-    <div class="note">${state.noSession
-      ? "遊ぶセーブを読み込むか、新しく始めてください。"
-      : "日付を進めるたびに自動セーブしています。読み込むと、そのセーブの続きから遊びます。"}</div>
-    <div class="note" id="sv-setting"></div>
-    <div class="scroll" id="sv-body"><div class="empty">読み込み中…</div></div>`;
+    <div class="scroll"><div class="panel" id="sv-body"><p class="muted">読み込み中…</p></div><div id="sv-setting"></div></div>`;
   $("sv-save").disabled = state.noSession;
   $("sv-save").addEventListener("click", async () => {
     const data = await call("save_now");
@@ -2626,8 +2926,8 @@ function drawSaves(data) {
   const setting = $("sv-setting");
   if (setting) {
     const inj = data.injury;
-    setting.innerHTML = inj.current ? `このセーブの設定：怪我の頻度 <select id="sv-injury">${inj.levels.map((l) =>
-      `<option value="${esc(l.id)}"${l.id === inj.current ? " selected" : ""}>${esc(l.label)}</option>`).join("")}</select>` : "";
+    setting.innerHTML = inj.current ? `<div class="panel"><h3>遊んでいるセーブの設定</h3><label class="setting">怪我の頻度<select id="sv-injury">${inj.levels.map((l) =>
+      `<option value="${esc(l.id)}"${l.id === inj.current ? " selected" : ""}>${esc(l.label)}</option>`).join("")}</select></label></div>` : "";
     const select = $("sv-injury");
     if (select) select.addEventListener("change", async () => {
       const result = await call("set_injury_level", select.value);
@@ -2635,13 +2935,13 @@ function drawSaves(data) {
     });
   }
   if (!data.slots.length) {
-    body.innerHTML = `<div class="empty">セーブがありません。</div>`;
+    body.innerHTML = `<div class="empty">セーブはまだありません。「新しく始める…」から始めてください。</div>`;
     return;
   }
   body.innerHTML = `<table class="list"><thead><tr>
       <th>名前</th><th>ゲームの日付</th><th>保存した日時</th><th></th></tr></thead><tbody>
     ${data.slots.map((row) => `<tr class="${row.current ? "current" : ""}" data-slot="${esc(row.slot_id)}">
-      <td>${esc(row.title)}${row.current ? `<span class="tag">遊んでいるセーブ</span>` : ""}</td>
+      <td class="strong">${esc(row.title)}${row.current ? `<span class="tag">遊んでいるセーブ</span>` : ""}</td>
       <td>${esc(row.date_label)}</td><td>${esc(row.saved_at)}</td>
       <td class="actions">
         ${row.current ? "" : `<button class="btn small" data-act="open" type="button"${row.loadable ? "" : " disabled"}>読み込む</button>`}
@@ -2786,7 +3086,7 @@ function setBusy(busy) {
   $("progress").hidden = !busy;
   if (busy) {
     $("progress-title").textContent = "日付を進めています";
-    $("progress-date").textContent = state.header ? dotDate(state.header.date) : "";
+    $("progress-date").textContent = state.header ? fmtDate(state.header.date, { weekday: false }) : "";
     $("progress-sub").textContent = "";
     $("progress-fill").style.width = "0";
   }
@@ -2796,8 +3096,8 @@ async function updateProgress() {
   // 進めている間に呼ぶのは progress() だけ
   const progress = await api().progress();
   if (!progress.running) return;
-  $("progress-date").textContent = dotDate(progress.current_date);
-  $("progress-sub").textContent = `${progress.advanced_days}日 ・ ${progress.played_match_count}試合`;
+  $("progress-date").textContent = fmtDate(progress.current_date, { weekday: false });
+  $("progress-sub").textContent = `${progress.advanced_days}日進み、${progress.played_match_count.toLocaleString()}試合を行いました`;
   const fill = $("progress-fill");
   if (progress.target_date) {
     const start = Date.parse(progress.from_date);
@@ -2884,6 +3184,8 @@ function onBulkClose(event) {
 async function start() {
   const shell = await call("shell");
   if (!shell) return;
+  applyTheme(shell.theme);
+  document.body.classList.remove("booting");
   state.menu = shell.menu;
   state.ranks = Object.entries(shell.ability_ranks || {}).sort((a, b) => b[1] - a[1]);
   state.tileMap = shell.tile_map || null;
@@ -2893,13 +3195,16 @@ async function start() {
     // 起動時にセーブを選ぶ
     state.noSession = true;
     state.page = "saves";
-    $("date-sub").textContent = "遊ぶセーブを選んでください";
+    $("date-sub").textContent = "セーブを選んでください";
   }
   renderMenu();
   renderPage();
   setBusy(false);
   $("btn-day").addEventListener("click", () => advance({ mode: "day" }));
   $("btn-bulk").addEventListener("click", openBulkDialog);
+  $("btn-back").addEventListener("click", () => goHistory(nav.back, nav.forward));
+  $("btn-forward").addEventListener("click", () => goHistory(nav.forward, nav.back));
+  $("btn-theme").addEventListener("click", toggleTheme);
   $("bulk-start-prefecture").addEventListener("change", () => {
     renderBulkStartOptions();
     $("bulk-start-mode").checked = true;
@@ -2907,6 +3212,9 @@ async function start() {
   $("bulk-start-competition").addEventListener("change", () => {
     $("bulk-start-mode").checked = true;
   });
+  // 大会・日付を選んだら、その進め方を選んだことにする
+  $("bulk-competition").addEventListener("change", () => { $("bulk-end-mode").checked = true; });
+  $("bulk-date").addEventListener("change", () => { $("bulk-date-mode").checked = true; });
   $("bulk-dialog").addEventListener("close", onBulkClose);
 }
 
