@@ -34,7 +34,7 @@ BUSY = "日付を進めている途中です"
 NO_SESSION = "遊ぶセーブを選んでください"
 # セーブを選ぶ前でも呼べるもの
 WITHOUT_SESSION = (
-    "shell", "saves", "rename_save", "delete_save", "recovery",
+    "shell", "saves", "rename_save", "delete_save", "recovery", "set_theme",
 )
 
 
@@ -59,6 +59,9 @@ class ScreenApi:
 
     def shell(self) -> dict:
         return self._read(self._data.shell)
+
+    def set_theme(self, theme) -> dict:
+        return self._read(self._data.set_theme, theme)
 
     def header(self) -> dict:
         return self._read(self._data.header)
@@ -435,7 +438,7 @@ def main(argv=None) -> None:
     webview.create_window(
         TITLE, str(WEB_DIR / "index.html"), js_api=api,
         width=1400, height=900, min_size=(1100, 700),
-        background_color="#0b1730",
+        background_color="#14291f",
     )
     webview.start()
     # 画面を閉じたあと：試合のない日だけ進めた分など、まだ保存していない日を保存する

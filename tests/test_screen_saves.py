@@ -42,6 +42,26 @@ class SaveViewTests(unittest.TestCase):
         self.assertTrue(rows[0]["current"] and rows[0]["loadable"])
 
 
+class ThemeTests(unittest.TestCase):
+    def test_theme_is_kept_in_the_save_folder(self):
+        """画面の色（昼・ナイター）はセーブを選ぶ前でも変えられ、次に開いたときも同じ。"""
+        repo = DataRepository(DATA_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            def open_api():
+                return ScreenApi(GameScreenData(
+                    LiveGameService(repo, DATA_ROOT, save_root=Path(tmp) / "saves")))
+
+            api = open_api()
+            self.assertEqual("day", api.shell()["theme"])
+            self.assertEqual({"theme": "night"}, api.set_theme("night"))
+            self.assertEqual("night", open_api().shell()["theme"])
+            self.assertIn("error", api.set_theme("だめ"))
+            # 設定のファイルはセーブの一覧に出ない。壊れていたら昼に戻す
+            self.assertEqual([], api.saves()["slots"])
+            (Path(tmp) / "saves" / "screen_settings.json").write_text("{", encoding="utf-8")
+            self.assertEqual("day", open_api().shell()["theme"])
+
+
 class SaveScreenTests(unittest.TestCase):
     def test_save_rename_switch_and_delete(self):
         repo = DataRepository(DATA_ROOT)

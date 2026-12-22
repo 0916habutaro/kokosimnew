@@ -6,20 +6,22 @@
   <title>ココシミュNew</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <header class="top">
-    <div class="logo">ココシミュ<span>New</span></div>
-    <div class="date"><b id="date">----.--.--</b><small id="dow"></small></div>
-    <div class="today-sub" id="date-sub"></div>
+<body class="booting">
+  <header class="top" id="top">
+    <div class="logo">ココシミュNew</div>
+    <div class="date"><small id="date-sub"></small><div><b id="date"></b><span id="dow"></span></div></div>
+    <nav id="menu" aria-label="メニュー"></nav>
     <div class="spacer"></div>
-    <button id="btn-day" class="btn primary" type="button">1日進める</button>
+    <div class="top-tools">
+      <button id="btn-back" type="button" title="前の画面（Alt＋←）" aria-label="前の画面"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="btn-forward" type="button" title="次の画面（Alt＋→）" aria-label="次の画面"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button id="btn-theme" type="button"></button>
+    </div>
+    <button id="btn-day" class="btn primary" type="button">1日進める<small id="day-count"></small></button>
     <button id="btn-bulk" class="btn" type="button">まとめて進める…</button>
   </header>
 
-  <div class="app">
-    <nav id="menu" aria-label="メニュー"></nav>
-    <main id="content"></main>
-  </div>
+  <main id="content"></main>
 
   <div class="toast" id="toast" role="status" hidden></div>
 
@@ -28,19 +30,17 @@
       <h2>まとめて進める</h2>
       <fieldset>
         <legend>どこまで進めるか</legend>
-        <label><input type="radio" name="mode" value="next_match_day" checked> 次の試合日まで</label>
-        <label><input type="radio" name="mode" value="competition_start" id="bulk-start-mode"> 大会が始まるまで</label>
-        <div class="bulk-start-options" id="bulk-start-options">
-          <select id="bulk-start-competition" aria-label="これから始まる大会"></select>
-          <select id="bulk-start-prefecture" aria-label="個別の大会を都道府県で絞り込み"></select>
-        </div>
-        <p class="muted bulk-start-empty" id="bulk-start-empty" role="status" hidden>今年度にこれから始まる大会はありません</p>
-        <label><input type="radio" name="mode" value="competition_end"> 大会が終わるまで
-          <select id="bulk-competition"></select>
-        </label>
-        <label><input type="radio" name="mode" value="date"> 指定日まで
-          <input type="date" id="bulk-date">
-        </label>
+        <div class="way"><label><input type="radio" name="mode" value="next_match_day" checked> 次の試合日まで</label></div>
+        <div class="way"><label><input type="radio" name="mode" value="competition_start" id="bulk-start-mode"> 大会が始まるまで</label>
+          <div class="bulk-start-options" id="bulk-start-options">
+            <select id="bulk-start-competition" aria-label="これから始まる大会"></select>
+            <select id="bulk-start-prefecture" aria-label="個別の大会を都道府県で絞り込み"></select>
+          </div>
+          <p class="muted bulk-start-empty" id="bulk-start-empty" role="status" hidden>今年度にこれから始まる大会はありません</p></div>
+        <div class="way"><label><input type="radio" name="mode" value="competition_end" id="bulk-end-mode"> 大会が終わるまで</label>
+          <select id="bulk-competition" aria-label="終わるまで進める大会"></select></div>
+        <div class="way"><label><input type="radio" name="mode" value="date" id="bulk-date-mode"> 指定日まで</label>
+          <input type="date" id="bulk-date" aria-label="進める日"></div>
       </fieldset>
       <label class="check"><input type="checkbox" id="bulk-stop-big" checked> 大きな場面（決勝・代表決定など）の前で止まる</label>
       <div class="dialog-actions">

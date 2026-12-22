@@ -363,6 +363,10 @@ class ScreenApiTests(unittest.TestCase):
             )
         for name in ("index.html", "style.css", "app.js"):
             self.assertTrue((WEB_DIR / name).is_file(), name)
+        # 書体など、CSS から読むファイルもそろっている（EXE には web/ ごと入る）
+        style = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+        for name in re.findall(r'url\("([^"]+)"\)', style):
+            self.assertTrue((WEB_DIR / name).is_file(), name)
 
 
 if __name__ == "__main__":

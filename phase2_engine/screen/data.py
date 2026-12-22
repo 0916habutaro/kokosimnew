@@ -106,6 +106,9 @@ COMPETITION_START_GROUPS = {
     "spring_prefectural": "春季県大会",
     "autumn_regional": "秋季地区大会",
 }
+# 画面の色。最初の値が初期値
+THEMES = ("day", "night")
+SCREEN_SETTINGS_NAME = "screen_settings.json"
 NO_UPCOMING_COMPETITIONS = "今年度にこれから始まる大会はありません"
 
 MENU = (
@@ -258,8 +261,28 @@ class GameScreenData:
         return {
             "menu": list(MENU), "header": header,
             "ability_ranks": dict(self.config["ability_ranks"]),
-            "tile_map": self.tile_map(),
+            "tile_map": self.tile_map(), "theme": self.theme(),
         }
+
+    def _screen_settings_path(self) -> Path:
+        return Path(self.service.slots.root_dir) / SCREEN_SETTINGS_NAME
+
+    def theme(self) -> str:
+        """画面の色（day＝昼、night＝ナイター）。セーブごとではなく、セーブのフォルダに1つ。
+        pywebview はブラウザの保存（localStorage）を閉じると消すので、ファイルに持つ。"""
+        try:
+            value = json.loads(self._screen_settings_path().read_text(encoding="utf-8"))["theme"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return THEMES[0]
+        return value if value in THEMES else THEMES[0]
+
+    def set_theme(self, theme: str) -> dict:
+        if theme not in THEMES:
+            raise ValueError(f"画面の色は {'・'.join(THEMES)} のどれかです")
+        path = self._screen_settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"theme": theme}), encoding="utf-8")
+        return {"theme": theme}
 
     def _competition_prefectures(self) -> dict[str, list[str]]:
         if getattr(self, "_competition_prefs", None) is None:
