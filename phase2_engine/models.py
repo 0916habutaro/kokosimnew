@@ -73,6 +73,8 @@ class MatchResolution:
     team2_score: int | None = None
     score_source: str = ""
     detail: Dict[str, Any] = field(default_factory=dict)
+    # 先攻の学校。空なら team1（得点・勝敗の team1/team2 はいつも組み合わせの並び）
+    batting_first_id: str = ""
 
 
 @dataclass

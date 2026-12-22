@@ -763,6 +763,11 @@ class ScheduledCompetitionRuntime:
         record.loser_id = resolution.loser_id
         record.team1_score = resolution.team1_score
         record.team2_score = resolution.team2_score
+        if resolution.batting_first_id and resolution.batting_first_id == record.team2_id:
+            # 試合をした記録は先攻を team1 にする（組み合わせの上下は大会の進行が持つ）
+            record.team1_id, record.team2_id = record.team2_id, record.team1_id
+            record.team1_name, record.team2_name = record.team2_name, record.team1_name
+            record.team1_score, record.team2_score = record.team2_score, record.team1_score
         record.score_source = resolution.score_source
         record.ability_detail = (
             dict(resolution.detail)

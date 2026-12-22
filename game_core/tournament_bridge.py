@@ -707,6 +707,21 @@ class AbilityMatchResolver:
             designated_hitter_id=decision.normal_candidate_id if decision.mode=='normal' else None)
         return replace(team, team_strength=strength)
 
+    def _team2_bats_first(self, *, match_id, competition_id, reference_year, generation_seed,
+                          team1, team2) -> bool:
+        """先攻・後攻（``game_rules_v1`` の ``batting_order``）。組み合わせの上下では決めない。
+
+        主将のじゃんけんの代わりに、強いほう（打撃と投手の力の合計）が決まった確率で後攻になる。
+        試合の記録を大会の進行に持たせるとき（``detail_sink`` なし）は、記録の team1 が組み合わせの
+        上の学校でなければならないので、上の学校を先攻のままにする。"""
+        rule = (getattr(self, "game_rules", None) or {}).get("batting_order")
+        if not rule or self.detail_sink is None:
+            return False
+        rng = rng_for(generation_seed, f"batting_order_v1:{competition_id}:{reference_year}:{match_id}")
+        strengths = [t.team_strength.batting_strength + t.team_strength.pitching_strength for t in (team1, team2)]
+        stronger_second = rng.random() < float(rule["stronger_bats_second"])
+        return stronger_second if strengths[0] >= strengths[1] else not stronger_second
+
     def _rounds_left(self, competition_id: str, match_id: str) -> int | None:
         """本大会の試合なら、決勝まであと何回戦か（決勝は0）。分からなければ None。"""
         found = re.search(r"-MAIN-R(\d+)-", match_id)
@@ -771,13 +786,19 @@ class AbilityMatchResolver:
         team2_input = self._select_dh_input(original_team2, allowances, tactics[team2],
                                           competition_id=competition_id, opponent=original_team1,
                                           pitch_history=history)
+        first_input, second_input = team1_input, team2_input
+        if self._team2_bats_first(
+            match_id=match_id, competition_id=competition_id, reference_year=reference_year,
+            generation_seed=generation_seed, team1=team1_input, team2=team2_input,
+        ):
+            first_input, second_input = team2_input, team1_input
         match_input = MatchSimulationInput(
             match_id=match_id,
             competition_id=competition_id,
             reference_year=reference_year,
             generation_seed=generation_seed,
-            team1=team1_input,
-            team2=team2_input,
+            team1=first_input,
+            team2=second_input,
             team_generation_seed=team_generation_seed,
         )
         declared_dh = any(t.team_strength.starting_lineup.designated_hitter_id is not None
@@ -820,10 +841,12 @@ class AbilityMatchResolver:
         return MatchResolution(
             winner_id=result.winner_id,
             loser_id=result.loser_id,
-            team1_score=result.team1_score,
-            team2_score=result.team2_score,
+            # 得点は組み合わせの並び（team1・team2）で返す
+            team1_score=result.team1_score if first_input is team1_input else result.team2_score,
+            team2_score=result.team2_score if first_input is team1_input else result.team1_score,
             score_source=result.score_source,
             detail=detail,
+            batting_first_id=first_input.school_id,
         )
 
 
