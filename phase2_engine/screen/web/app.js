@@ -878,7 +878,7 @@ async function renderPlayerRecords(content) {
       <button class="chip ${view === "feats" ? "on" : ""}" data-rp-view="feats">達成の記録</button></div>
     </div>
     <div class="scroll">
-      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は打席がチームの試合数×${rule.plate_appearances}以上、防御率は投球回がチームの試合数×${rule.innings}以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
+      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は${rule.minimum.plate_appearances}打席以上でチームの試合数×${rule.plate_appearances}打席以上、防御率は${rule.minimum.innings}回以上でチームの試合数×${rule.innings}回以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
         <h3 class="record-group">打撃</h3><div class="leaders-grid">${batting}</div>
         <h3 class="record-group">投手</h3><div class="leaders-grid">${pitching}</div>
         ${data.undecided ? `<p class="muted record-note">勝利投手を決められなかった試合が${data.undecided}試合あります（勝利に数えていません）。</p>` : ""}`

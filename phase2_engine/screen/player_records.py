@@ -311,12 +311,20 @@ def merge(tallies, *, years=None, competition_id: str = "", school_ok=None, grad
 
 
 def qualifies(total: dict, kind: str, rule: dict) -> bool:
-    """規定：打率は打席がチームの試合数×係数以上、防御率は投球回がチームの試合数×係数以上。"""
+    """規定：打率は打席がチームの試合数×係数以上、防御率は投球回がチームの試合数×係数以上。
+    どちらも最低の数（``minimum``。``rule_for`` で選ぶ）以上。"""
+    minimum = rule["minimum"]
     if kind == "batting":
-        need = total["team_games"] * float(rule["plate_appearances_per_team_game"])
+        need = max(total["team_games"] * float(rule["plate_appearances_per_team_game"]),
+                   int(minimum["plate_appearances"]))
         return total["plate_appearances"] > 0 and total["plate_appearances"] >= need
-    need = total["team_games"] * float(rule["innings_per_team_game"]) * 3
+    need = max(total["team_games"] * float(rule["innings_per_team_game"]), int(minimum["innings"])) * 3
     return total["outs_recorded"] > 0 and total["outs_recorded"] >= need
+
+
+def rule_for(config: dict, competition_id: str = "") -> dict:
+    """規定（``player_records`` の設定）。最低の打席・投球回は、1つの大会と、年度・通算で違う。"""
+    return {**config, "minimum": config["minimum"]["competition" if competition_id else "all"]}
 
 
 def category_value(key: str, total: dict):
