@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from phase2_engine import DataRepository, LiveGameService
+from phase2_engine.competition_schedule_runtime import _long_leagues_by_round
 from phase2_engine.main_tournament import BYE_LAYOUT_PAIRED, generate_main_slots
 from phase2_engine.national_day_plan import draw_separation, load_plans, match_dates, round_number
 from phase2_engine.tournament_runtime import MainTournamentRuntimeState
@@ -74,6 +75,38 @@ class RedrawTests(unittest.TestCase):
         self.assertFalse(runtime.is_drawn(5))
         play_all(runtime)
         self.assertTrue(runtime.champion_school_id)
+
+
+class LongLeagueTests(unittest.TestCase):
+    """日程の日より節の多い総当たりは、節の順に並べて入りきらない試合を最後の節だけにする。"""
+
+    @staticmethod
+    def league(teams, prefix="", group="G"):
+        pairs = [(a, b) for i, a in enumerate(teams) for b in teams[i + 1:]]
+        return [{"match_id": f"{prefix}{no:03d}", "phase_code": "RR", "group_id": group, "team1": a, "team2": b}
+                for no, (a, b) in enumerate(pairs, start=1)]
+
+    def test_each_round_uses_every_team_once(self):
+        for count, rounds in ((9, 9), (10, 9)):
+            rows = self.league([f"T{i}" for i in range(count)])
+            ordered = _long_leagues_by_round(rows, rounds - 1)
+            self.assertEqual(sorted(r["match_id"] for r in rows), sorted(r["match_id"] for r in ordered))
+            size = count // 2
+            for start in range(0, len(ordered), size):
+                teams = [r[side] for r in ordered[start:start + size] for side in ("team1", "team2")]
+                self.assertEqual(2 * size, len(set(teams)))
+
+    def test_leagues_that_fit_and_other_rows_keep_their_order(self):
+        teams = [f"T{i}" for i in range(9)]
+        rows = self.league(teams)
+        self.assertEqual(rows, _long_leagues_by_round(rows, 9))
+        # 同じ group の別の組と、総当たりでない試合は動かない
+        small = self.league(["S1", "S2", "S3"], prefix="S")
+        knockout = [{"match_id": "K", "phase_code": "KO", "group_id": "G", "team1": "T0", "team2": "T1"}]
+        mixed = _long_leagues_by_round([*knockout, *rows, *small], 8)
+        self.assertEqual(knockout, mixed[:1])
+        self.assertEqual(small, mixed[-3:])
+        self.assertNotEqual(rows, mixed[1:-3])
 
 
 class DayPlanTests(unittest.TestCase):

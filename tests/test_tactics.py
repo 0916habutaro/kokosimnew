@@ -48,6 +48,21 @@ class AttemptTests(unittest.TestCase):
         self.assertGreater(p(b, bases, 0, 0, 3, 2.0), close)
         self.assertLess(p(b, bases, 0, 0, 3, 0.5), close)
 
+    def test_late_bunts_and_squeezes_are_rare_when_the_runners_cannot_tie_the_game(self):
+        bunt, squeeze = self.sim._bunt_attempt_probability, self.sim._squeeze_attempt_probability
+        b, first, two = self.hitter(), ["R", None, None], ["R", "R2", None]
+        # 塁の走者が還れば追いつく点差までは今までどおり。それより負けていると終盤は減り、9回からはほとんどしない
+        self.assertEqual(bunt(b, first, 0, 0, 9), bunt(b, first, 0, -1, 9))
+        self.assertEqual(bunt(b, two, 0, 0, 9), bunt(b, two, 0, -2, 9))
+        self.assertLess(bunt(b, first, 0, -2, 7), bunt(b, first, 0, -1, 7))
+        for margin in (-2, -3, -5):
+            self.assertLess(bunt(b, first, 0, margin, 9), 0.05)
+            self.assertLess(bunt(b, first, 0, margin, 10), 0.05)
+        self.assertLess(bunt(b, two, 0, -3, 9), 0.06)
+        self.assertEqual(bunt(b, first, 0, 0, 6), bunt(b, first, 0, -3, 6))   # 中盤までは変えない
+        third = [None, None, "R3"]
+        self.assertGreater(squeeze(b, third, 1, -1, 9), 10 * squeeze(b, third, 1, -2, 9))
+
     def test_squeeze_needs_runner_on_third_less_than_two_outs_and_a_close_score(self):
         p = self.sim._squeeze_attempt_probability
         b = self.hitter()

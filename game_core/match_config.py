@@ -408,6 +408,10 @@ def validate_match_simulation_config(document: ConfigDocument) -> None:
             raise ValueError(
                 f"match simulation: invalid pitching_usage {key}"
             )
+    no_hitter = pitching_usage.get("no_hitter")
+    if not isinstance(no_hitter, dict) or not all(
+            type(no_hitter.get(key)) is int and no_hitter[key] >= 0 for key in ("min_outs", "max_pitches")):
+        raise ValueError("match simulation: invalid pitching_usage no_hitter")
 
     by_event = (payload.get("pitch_count") or {}).get("by_event")
     if not isinstance(by_event, dict) or not by_event:
@@ -477,6 +481,13 @@ def _validate_strategy(strategy) -> None:
             raise ValueError(f"match simulation: invalid strategy.{section} probability")
         if not all(_number(values.get(k)) and float(values[k]) >= 0 for k in numbers):
             raise ValueError(f"match simulation: invalid strategy.{section} value")
+    short = strategy.get("short_runners")
+    rows = short.get("multipliers") if isinstance(short, dict) else None
+    if not (isinstance(rows, list) and all(
+            isinstance(row, list) and len(row) == 2 and type(row[0]) is int and row[0] >= 1
+            and _number(row[1]) and row[1] >= 0 for row in rows)
+            and [row[0] for row in rows] == sorted({row[0] for row in rows})):
+        raise ValueError("match simulation: invalid strategy.short_runners.multipliers")
     bunt = strategy["sacrifice_bunt"]
     if set(bunt.get("base", {})) != {"0", "1"} or not all(
             set(row) == {"first", "second", "first_second"} and all(_probability(v) for v in row.values())
