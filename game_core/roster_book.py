@@ -357,6 +357,9 @@ class RosterBook:
     # テスト用）と、最後に全校ぶんつくったときに使った数（画面の起動の確認用）。どちらも保存しない
     parallel_workers: int | None = None
     last_build_workers: int | None = None
+    # 手放した年度の部員を試合の履歴から読む（年度, 学校ID → 選手の並び）。ゲームの入口
+    # （LiveGameService）がつなぐ。保存しない
+    closed_players: Callable[[int, str], tuple[Player, ...]] | None = None
 
     def __init__(
         self,
@@ -594,6 +597,14 @@ class RosterBook:
     def roster(self, year: int, school_id: str) -> SchoolRoster:
         with self._lock:
             return self._roster(year, school_id)
+
+    def players(self, year: int, school_id: str) -> tuple[Player, ...]:
+        """その年度の部員。手放した年度（閉じた年度）は試合の履歴の名簿から。
+
+        3月に始まった大会の出場メンバーは、大会が終わって名簿を手放したあとも画面で要る。"""
+        if year <= self.closed_through and self.closed_players is not None:
+            return tuple(self.closed_players(year, school_id))
+        return tuple(self.roster(year, school_id).players)
 
     def _roster(self, year: int, school_id: str) -> SchoolRoster:
         key = (year, school_id)

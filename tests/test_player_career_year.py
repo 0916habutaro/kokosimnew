@@ -254,6 +254,27 @@ class PlayerCareerYearTests(unittest.TestCase):
         self.assertEqual([2027], rosters.years())
         self.assertEqual(2026, rosters.closed_through)
 
+    def test_march_cups_open_after_the_previous_roster_is_released_and_reloaded(self):
+        """3月に始まった大会は、前の年度の名簿を手放して読み込み直しても、試合・学校の画面が開く。"""
+        self.assertEqual(2026, self.session.state.rosters.closed_through)
+        april, june = self.march.state.seasons[2027], self.session.state.seasons[2027]
+        cup = min(cid for cid, day in competition_start_dates(self.session.state.plans[2027]).items()
+                  if day < date(2027, 4, 1))
+        rows = [m for m in june.competitions[cup].matches.values() if m.status == "completed" and m.team2_id]
+        screen = GameScreenData(self.service, self.session)
+        for match in (min(rows, key=lambda m: m.match_date), max(rows, key=lambda m: m.match_date)):
+            detail = screen.match(2027, cup, match.match_id)
+            names = [b["name"] for team in detail["batting"].values() for b in team]
+            self.assertTrue(names)
+            self.assertNotIn("名前不明", names)
+        # 出場メンバーは、名簿を手放す前と同じ
+        members = {name: season.engine.main_match_resolver.member_provider
+                   for name, season in (("april", april), ("june", june))}
+        for school in (rows[0].team1_id, rows[0].team2_id):
+            self.assertEqual(members["april"](cup, school), members["june"](cup, school))
+            bench = screen.school(school)["bench"]
+            self.assertGreater(bench["count"], 0)
+
     def test_closed_year_names_come_from_the_history(self):
         archived = self.service.closed_roster("year", 2026, "SCH000001")
         # 閉じた年度の部員は全員、履歴に残る（人数は学校・年度で変わる）

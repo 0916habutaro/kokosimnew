@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from functools import partial
 from typing import Callable
 from contextlib import closing
 import hashlib
@@ -819,6 +820,7 @@ class LiveGameService:
                 self.resolver_contract
             ),
         )
+        self._connect_closed_rosters(session)
         if title is not None:
             self.slots.write_user_metadata(
                 slot,
@@ -915,6 +917,7 @@ class LiveGameService:
                 self.resolver_contract
             ),
         )
+        self._connect_closed_rosters(session)
         # 履歴の年度の登録と、終わった大会の圧縮をそろえる。セーブのJSONは履歴の
         # あとに書くので、読み込んだ状態に履歴へ未保存の試合はふつう残っていない。
         # 古いセーブを読んでも、新しいセーブが書いた試合は履歴から消さない。
@@ -1300,6 +1303,21 @@ class LiveGameService:
 
         record = self._history_archive(slot_id).closed_roster(year, school_id)
         return decode_closed_record(record) if record is not None else None
+
+    def closed_players(self, slot_id: str, year: int, school_id: str) -> tuple:
+        """閉じた年度の名簿の選手（``Player``）。残っていなければ空。"""
+        from game_core.players import Player
+
+        return tuple(
+            Player(**{key: row[key] for key in Player.__dataclass_fields__})
+            for row in self.closed_roster(slot_id, year, school_id) or ()
+        )
+
+    def _connect_closed_rosters(self, session: LiveGameSession) -> None:
+        """名簿の帳簿が、手放した年度の部員をこのセーブの履歴から読めるようにする。"""
+        rosters = getattr(session.state, "rosters", None)
+        if rosters is not None:
+            rosters.closed_players = partial(self.closed_players, session.slot_id)
 
     def forget_closed_seasons(self) -> None:
         """閉じた年度の読み込みを捨てる（セーブを切り替えたとき）。"""

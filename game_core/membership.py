@@ -55,10 +55,10 @@ class SchoolMembers:
 
     def members_on(self, school_id: str, on: date) -> tuple[Player, ...]:
         year = school_year_of(on)
-        roster = self.rosters.roster(year, school_id)
+        players = self.rosters.players(year, school_id)
         retired = self.retired(year, school_id, on)
         return tuple(
-            player for player in roster.players
+            player for player in players
             if not (player.academic_year == 3 and retired)
         )
 
