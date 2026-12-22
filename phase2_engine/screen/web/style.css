@@ -621,8 +621,9 @@ table.leaders th, table.leaders td, table.feats th, table.feats td { white-space
 table.leaders td, table.leaders th { padding-left: 3px !important; padding-right: 3px !important; }
 table.leaders td { font-size: 13.5px; }
 table.leaders td.muted { font-size: 12.5px; }
-table.leaders td:nth-child(3) { max-width: 10.5em; overflow: hidden; text-overflow: ellipsis; }
+table.leaders td:nth-child(3) { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 table.leaders td small, table.feats td small { margin-left: 5px; }
+table.leaders td small.rest { display: block; margin-left: 0; }
 table.leaders td:first-child, table.leaders th:first-child { width: 3em; }
 table.leaders tr:first-child td { font-size: 15px; }
 table.feats td.holders { white-space: normal; }
