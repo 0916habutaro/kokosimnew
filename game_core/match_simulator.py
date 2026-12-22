@@ -1016,6 +1016,17 @@ class MatchSimulator:
             return "second"
         return None
 
+    def _short_runners_multiplier(self, bases: list[str | None], margin: int, inning: int) -> float:
+        """終盤、負けている点差が塁の走者の数より大きいときに、送りバント・スクイズの試みに掛ける倍率。
+
+        1つのアウトと引き換えに走者を進めても追いつけない場面。それ以外は1倍。"""
+        value = 1.0
+        if -margin > sum(base is not None for base in bases):
+            for from_inning, multiplier in self._strategy()["short_runners"]["multipliers"]:
+                if inning >= int(from_inning):
+                    value = float(multiplier)
+        return value
+
     def _bunt_attempt_probability(
         self, batter: PlayerAbilitySnapshot, bases: list[str | None], outs: int,
         margin: int, inning: int, small_ball: float = 1.0,
@@ -1031,6 +1042,7 @@ class MatchSimulator:
                 value *= float(rule["late_close_multiplier"])
         else:
             value *= float(rule["ahead_far_multiplier" if margin > 0 else "behind_far_multiplier"])
+        value *= self._short_runners_multiplier(bases, margin, inning)
         value *= math.exp(
             -(self._hitting(batter) - 50.0) * float(rule["batter_hitting_log_per_point"])
             + (float(batter.bunt) - 50.0) * float(rule["bunt_log_per_point"])
@@ -1048,6 +1060,7 @@ class MatchSimulator:
         value = float(rule["base"][outs])
         if abs(margin) <= int(rule["close_margin"]) and inning >= int(rule["late_inning_from"]):
             value *= float(rule["late_close_multiplier"])
+        value *= self._short_runners_multiplier(bases, margin, inning)
         value *= math.exp(-(self._hitting(batter) - 50.0) * float(rule["batter_hitting_log_per_point"]))
         return min(float(rule["max_probability"]), value * small_ball)
 
@@ -2017,6 +2030,15 @@ class MatchSimulator:
             * float(usage["reliever_stamina_effect"])
         )
 
+    def _keeping_a_no_hitter(self, stats: Mapping[str, object], *, starter: bool) -> bool:
+        """無安打のまま投げている先発か（``pitching_usage.no_hitter``）。続けて投げさせる。
+
+        代えるのは、球数制限・失点（``runs_allowed_quick_hook``）・``max_pitches`` に届いたときだけ。"""
+        rule = self.params["pitching_usage"]["no_hitter"]
+        return (starter and not int(stats["hits_allowed"])
+                and int(stats["outs_recorded"]) >= int(rule["min_outs"])
+                and int(stats["pitches"]) < int(rule["max_pitches"]))
+
     def _should_change_pitcher(
         self,
         *,
@@ -2026,6 +2048,7 @@ class MatchSimulator:
         has_next: bool,
         tactics: CoachTactics = CoachTactics(),
         fatigue: float = 0.0,
+        no_hitter: bool = False,
     ) -> bool:
         if not has_next:
             return False
@@ -2039,6 +2062,8 @@ class MatchSimulator:
             quick_hook = max(1, quick_hook - tactics.quick_hook_reduction)
         if stats["runs_allowed"] >= quick_hook:
             return True
+        if no_hitter:
+            return False
         # 疲れ（球数・連投）が大きければ代える。監督の継投傾向の倍率を同じく掛ける
         change = self.params["fatigue"]["change"]
         if fatigue >= float(change["starter_points" if starter else "reliever_points"]) * tactics.bf_multiplier:
@@ -2636,6 +2661,10 @@ class MatchSimulator:
                         and int(pitcher_stat["pitches"])
                         >= pitch_allowances.get(pitcher_id, math.inf)
                     )
+                    on_mound_since_start = (
+                        pitcher_id == state.initial_lineup.player_for_position('P')
+                        and (defense_id, pitcher_id) not in return_start)
+                    no_hitter = self._keeping_a_no_hitter(pitcher_stat, starter=on_mound_since_start)
                     # 明示交代で投手陣の途中を選んでも、未登板の候補を失わない。
                     next_index = 0
                     while next_index < len(staff) and (
@@ -2658,7 +2687,7 @@ class MatchSimulator:
                             inning=inning, margin=team_runs[defense_id] - team_runs[offense_id],
                             tactics=policies[defense_id])
                     platoon_trigger = (
-                        platoon_pick is not None and not bench_pitcher
+                        platoon_pick is not None and not bench_pitcher and not no_hitter
                         and player_maps[defense_id][platoon_pick].throws != pitcher.throws
                         and int(pitcher_stat["batters_faced"]) >= int(platoon_rule["min_batters_faced"]))
                     # 大差で勝っている側：投げている投手を、まだ投げていない控えの投手（順番の最後）に代える。
@@ -2666,6 +2695,7 @@ class MatchSimulator:
                     # 最後の回に先発を代えない）。そのあとの交代は今までどおり
                     ease_pick = None
                     if (defense_id not in eased_pitching and not bench_pitcher and not limit_reached
+                            and not no_hitter
                             and inning >= int(self.params["blowout"]["pitcher_change_from_inning"])
                             and self._easing_off(inning, team_runs[defense_id] - team_runs[offense_id])):
                         spare = available_relievers(defense_id)
@@ -2678,11 +2708,11 @@ class MatchSimulator:
                                # 守備から戻った投手は、戻ってからの対戦打者数で見る（段階F5）
                                "batters_faced": int(pitcher_stat["batters_faced"])
                                - return_start.get((defense_id, pitcher_id), 0)},
-                        starter=(pitcher_id == state.initial_lineup.player_for_position('P')
-                                 and (defense_id, pitcher_id) not in return_start),
+                        starter=on_mound_since_start,
                         has_next=next_index < staff_sizes[defense_id],
                         tactics=policies[defense_id],
                         fatigue=fatigue_points(defense_id, pitcher_id, int(pitcher_stat["pitches"])),
+                        no_hitter=no_hitter,
                     ):
                         ace = rested_aces[defense_id]
                         if (ace is not None and ace != pitcher_id and ace in staff
@@ -2777,8 +2807,13 @@ class MatchSimulator:
                         scheduled = offense_state.player_at_order(lineup_index[offense_id] % 9 + 1)
                         pitcher_slot = (offense_state.designated_hitter_id is None
                                         and scheduled == offense_state.current_pitcher_id)
+                        own_pitcher = pitcher_rows[offense_id].get(scheduled) if pitcher_slot else None
                         if (scheduled not in bases
-                                and (not pitcher_slot or available_relievers(offense_id))):
+                                and (not pitcher_slot or available_relievers(offense_id))
+                                # 無安打のまま投げている先発には代打を出さない
+                                and not (own_pitcher is not None and self._keeping_a_no_hitter(
+                                    own_pitcher,
+                                    starter=scheduled == offense_state.initial_lineup.player_for_position('P')))):
                             hitter = self._choose_pinch_hitter(
                                 batter=player_maps[offense_id][scheduled], pitcher=pitcher,
                                 bench=self._bench(offense_state, player_maps[offense_id], offense_staff),

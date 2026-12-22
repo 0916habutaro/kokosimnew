@@ -172,16 +172,10 @@ class CareerOverlapTests(unittest.TestCase):
             sorted(plan.prior_invitational_entrant_ids),
         )
 
-    def test_no_school_plays_two_competitions_on_one_day(self):
+    def test_no_school_plays_twice_on_one_day(self):
         days = _school_days(self.overlap_seasons)
-        doubles = {key: games for key, games in days.items() if len(games) > 1}
-        across = [
-            games for games in doubles.values()
-            if len({(year, cid) for year, cid, _ in games}) > 1
-        ]
-        self.assertEqual([], across)
-        # 日程が地区ごとの日をまとめたものしかない大会だけ、わずかに残る
-        self.assertLess(len(doubles), 30)
+        # 日程の日が足りない総当たり（青森春季の地区予選）も、同じ大会の中で重ならない
+        self.assertEqual({}, {key: games for key, games in days.items() if len(games) > 1})
 
     def test_previous_season_closes_on_april_first(self):
         self.assertEqual([2027], sorted(self.state.seasons))

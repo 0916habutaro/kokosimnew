@@ -96,6 +96,36 @@ class FatigueDecisionTests(unittest.TestCase):
         self.assertFalse(self.sim._should_change_pitcher(
             pitcher=pitcher, stats=stats, starter=True, has_next=False, fatigue=limit * 3))
 
+    def test_starter_with_a_no_hitter_stays_until_the_pitch_cap(self):
+        """無安打のまま投げている先発は、打者数・疲れ・大差では代えない。球数が上限に届いたら代える。"""
+        school = self.teams[0].school_id
+
+        class Untouchable(MatchSimulator):
+            def _event_weights(self, batter, pitcher, *args, **kwargs):
+                weights = super()._event_weights(batter, pitcher, *args, **kwargs)
+                if pitcher.school_id != school:
+                    return weights
+                return {event: float(event == "strikeout") for event in weights}
+
+        def pitched(**rule):
+            sim = Untouchable()
+            sim.params = {**sim.params, "pitching_usage": {**sim.params["pitching_usage"], "no_hitter": {
+                **sim.params["pitching_usage"]["no_hitter"], **rule}}}
+            counts = []
+            for number in range(4):
+                match = MatchSimulationInput(f"NOHIT-{number}", "FAKE-FAT-CUP", 2026, 20261223 + number,
+                                             *self.teams, team_generation_seed=2026100701)
+                result = sim.simulate(match)
+                counts.append([p for p in result.pitcher_stats if p.school_id == school and p.batters_faced])
+            return counts
+
+        for rows in pitched(max_pitches=999):
+            self.assertEqual(1, len(rows))
+            self.assertEqual((27, 0), (rows[0].outs_recorded, rows[0].hits_allowed))
+        # 決まりがなければ途中で代わる。球数の上限に届いたあとも今までどおり代える
+        self.assertTrue(any(len(rows) > 1 for rows in pitched(min_outs=999)))
+        self.assertTrue(any(len(rows) > 1 for rows in pitched(max_pitches=90)))
+
     def test_weight_reuse_gives_the_same_result_with_fatigue(self):
         class Uncached(MatchSimulator):
             """使い回しをしない（MatchSimulator そのものだけが使い回す）。"""
