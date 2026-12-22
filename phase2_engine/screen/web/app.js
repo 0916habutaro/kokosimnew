@@ -824,7 +824,7 @@ function recordSchool(r) {
 function leaderTable(c) {
   const rows = c.rows.map((r) => `<tr><td class="n">${r.rank <= 3 ? `<span class="badge ${RANK_CLASS[r.rank]}">${r.rank}</span>` : r.rank}</td>
     <td>${recordPerson(r)}</td><td>${recordSchool(r)}</td><td class="n">${r.grade ? `${r.grade}年` : ""}</td>
-    <td class="n strong">${esc(r.value)}</td><td class="muted">${esc(r.note)}${r.rest ? `　ほか同率${r.rest}人` : ""}</td></tr>`).join("");
+    <td class="n strong">${esc(r.value)}</td><td class="muted">${esc(r.note)}${r.rest ? `<small class="rest">ほか同率${r.rest}人</small>` : ""}</td></tr>`).join("");
   return `<div class="panel leader"><h3>${esc(c.label)}${c.qualified ? '<small class="muted">（規定以上）</small>' : ""}</h3>
     ${rows ? `<table class="list zebra leaders"><thead><tr><th>順位</th><th>選手</th><th>学校</th><th>学年</th><th>${esc(c.label)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
       : '<p class="muted">該当する選手はいません</p>'}</div>`;
@@ -878,7 +878,7 @@ async function renderPlayerRecords(content) {
       <button class="chip ${view === "feats" ? "on" : ""}" data-rp-view="feats">達成の記録</button></div>
     </div>
     <div class="scroll">
-      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は打席がチームの試合数×${rule.plate_appearances}以上、防御率は投球回がチームの試合数×${rule.innings}以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
+      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は${rule.minimum.plate_appearances}打席以上でチームの試合数×${rule.plate_appearances}打席以上、防御率は${rule.minimum.innings}回以上でチームの試合数×${rule.innings}回以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
         <h3 class="record-group">打撃</h3><div class="leaders-grid">${batting}</div>
         <h3 class="record-group">投手</h3><div class="leaders-grid">${pitching}</div>
         ${data.undecided ? `<p class="muted record-note">勝利投手を決められなかった試合が${data.undecided}試合あります（勝利に数えていません）。</p>` : ""}`

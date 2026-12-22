@@ -12,7 +12,8 @@ from phase2_engine.screen.data import GameScreenData
 from phase2_engine.screen import player_records as pr
 
 
-RULE = {"plate_appearances_per_team_game": 3.1, "innings_per_team_game": 1.0}
+RULE = {"plate_appearances_per_team_game": 3.1, "innings_per_team_game": 1.0,
+        "minimum": {"plate_appearances": 0, "innings": 0}}
 
 
 def batter(school, player, **values):
@@ -54,6 +55,19 @@ class QualifyTests(unittest.TestCase):
         self.assertFalse(pr.qualifies(total(outs_recorded=11, team_games=4), "pitching", RULE))
         self.assertTrue(pr.qualifies(total(outs_recorded=12, team_games=4), "pitching", RULE))
         self.assertFalse(pr.qualifies(total(team_games=0), "batting", RULE))
+
+    def test_minimum_keeps_out_players_with_only_a_few_chances(self):
+        config = {**RULE, "minimum": {"all": {"plate_appearances": 20, "innings": 20},
+                                      "competition": {"plate_appearances": 10, "innings": 9}}}
+        year, cup = pr.rule_for(config), pr.rule_for(config, "FAKE-CUP")
+        for rule, appearances, outs in ((year, 20, 60), (cup, 10, 27)):
+            self.assertFalse(pr.qualifies(total(plate_appearances=appearances - 1, team_games=2), "batting", rule))
+            self.assertTrue(pr.qualifies(total(plate_appearances=appearances, team_games=2), "batting", rule))
+            self.assertFalse(pr.qualifies(total(outs_recorded=outs - 1, team_games=2), "pitching", rule))
+            self.assertTrue(pr.qualifies(total(outs_recorded=outs, team_games=2), "pitching", rule))
+        # 試合の多いチームは、今までどおりチームの試合数×係数
+        self.assertFalse(pr.qualifies(total(plate_appearances=30, team_games=10), "batting", year))
+        self.assertTrue(pr.qualifies(total(plate_appearances=31, team_games=10), "batting", year))
 
 
 class LeaderTests(unittest.TestCase):

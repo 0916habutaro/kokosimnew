@@ -1970,7 +1970,7 @@ class GameScreenData:
         """記録の画面の「個人の記録」：部門ごとの上位と達成の記録。
 
         絞り込みは年度（1年度・通算）・大会（1つ・その年度の公式戦すべて）・地域・都道府県・学年。
-        打率・防御率は規定（チームの試合数×係数。``config/screen/screen_v1.json`` の
+        打率・防御率は規定（チームの試合数×係数と最低の数。``config/screen/screen_v1.json`` の
         ``player_records``）を満たす選手だけ。"""
         from .competition_views import _level
 
@@ -2051,6 +2051,7 @@ class GameScreenData:
         if f.get("competition_id") not in {c["competition_id"] for c in options}:
             f["competition_id"] = ""
         cid = f["competition_id"]
+        rule = player_records.rule_for(rule, cid)
         scope = {"years": chosen, "competition_id": cid, "school_ok": place, "grade": grade}
         merged = player_records.merge(tallies.values(), **scope)
         lookup = self._roster_lookup()
@@ -2129,7 +2130,8 @@ class GameScreenData:
             "prefectures": [[p, self.prefectures.get(p, p)] for p in prefectures],
             "map_prefectures": sorted(self._regions),
             "rule": {"plate_appearances": rule["plate_appearances_per_team_game"],
-                     "innings": rule["innings_per_team_game"], "leaders": limit},
+                     "innings": rule["innings_per_team_game"], "leaders": limit,
+                     "minimum": rule["minimum"]},
             "categories": categories,
             "feats": feats,
             "strikeouts": [r for r in bests if r["kind"] == "strikeouts"],
