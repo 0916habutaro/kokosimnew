@@ -184,7 +184,7 @@ class BalanceTallyTests(unittest.TestCase):
         tally.add_match("LOC1", match(2026, "LOC1", "FAKE-C", "FAKE-D", 3, 2, 9, complete=False))
         row = tally.summary()[2026]
         self.assertEqual({"games": 2, "runs_per_team": 3.75, "called_share": 0.5,
-                          "shutout_share": 0.5, "extra_share": 0.0,
+                          "shutout_share": 0.5, "extra_share": 0.0, "batting_first_win_share": 1.0,
                           "margin": {"0-2": 0.5, "3-5": 0.0, "6-9": 0.0, "10+": 0.5},
                           "blowout": {"20+": 0.0, "30+": 0.0, "max": 10}}, row["local"])
         self.assertEqual({"starts": 4, "complete_games": 3, "pitches_mean": 100.0, "complete_game_share": 0.75},

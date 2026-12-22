@@ -1,12 +1,16 @@
 {
   "config_id": "game_rules_v1",
-  "revision": 4,
+  "revision": 5,
   "status": "rules_2026_10_26",
   "description_ja": "高校野球の試合の規定（game_definition.md §11）。タイブレーク・得点差コールド・球数制限。どの大会・どの試合に使うかもここで決める。",
   "tiebreak": {
     "start_inning": 10,
     "runners": ["first", "second"],
     "source_ja": "2023年春から延長10回から無死一・二塁（日本高野連。高校野球ドットコム https://www.hb-nippon.com/articles/7271）。打順は前の回から続き、一塁は先頭打者の1人前、二塁は2人前の打者。タイブレークで塁に置いた走者の得点は自責点にしない"
+  },
+  "batting_order": {
+    "stronger_bats_second": 0.62,
+    "source_ja": "先攻・後攻は主将のじゃんけんで決め、自分たちが有利なら後攻、相手に分があれば先攻を選ぶという監督もいる（Sportiva https://sportiva.shueisha.co.jp/clm/baseball/hs_other/2016/08/20/___split_6/）。強いほうが後攻になる確率は、夏の地方大会（historical_data/summer_local_games.csv、2021〜2025年の17,193試合）の先攻の勝率42.3%に合わせた"
   },
   "mercy_rule": {
     "thresholds": [[5, 10], [7, 7]],

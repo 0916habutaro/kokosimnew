@@ -72,7 +72,7 @@ CATEGORY_ORDER = ("§11", "大差", "番狂わせ", "強豪の続き方", "勢�
 # 指標の名前（鍵ごとの言い換え。ないものは鍵のまま）
 LABELS = {
     "local": "地方大会", "koshien": "夏の甲子園", "games": "試合", "runs_per_team": "1チームの得点",
-    "called_share": "コールド", "shutout_share": "完封", "extra_share": "延長", "margin": "点差",
+    "called_share": "コールド", "shutout_share": "完封", "extra_share": "延長", "batting_first_win_share": "先攻の勝率", "margin": "点差",
     "blowout": "大差", "teams": "出場校", "first_time": "初出場", "first_time_share": "初出場の割合",
     "repeat": "2年続けて出た学校", "prior10": "直前10年の出場回数",
     "local_per_game": "夏の地方大会の試合成績", "koshien_per_game": "夏の甲子園の1試合", "home_runs": "本塁打", "home_runs_total": "本塁打の総数",

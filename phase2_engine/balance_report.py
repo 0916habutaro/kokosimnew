@@ -1000,6 +1000,8 @@ def _game_metrics(games) -> dict:
         "called_share": round(sum(inning < 9 for *_, inning in games) / len(games), 3),
         "shutout_share": round(sum(min(a, b) == 0 for a, b, _ in games) / len(games), 3),
         "extra_share": round(sum(inning >= 10 for *_, inning in games) / len(games), 3),
+        # 試合の記録は先攻が team1（game_rules_v1 の batting_order）
+        "batting_first_win_share": round(sum(a > b for a, b, _ in games) / len(games), 3),
         "margin": {label: round(sum(low <= m <= high for m in margins) / len(games), 3)
                    for label, low, high in (("0-2", 0, 2), ("3-5", 3, 5), ("6-9", 6, 9), ("10+", 10, 999))},
         # 大差の試合（部員の少ない学校が大量点を取られる試合）。10以上の帯では見えない
@@ -2594,7 +2596,9 @@ def format_report(seed_label: str, report: dict, actual: dict | None = None) -> 
             if local.get("margin"):
                 lines.append(f"  地方大会 点差 0〜2／3〜5／6〜9／10以上: " + "／".join(
                     f"{local['margin'][k]:.1%}" for k in ("0-2", "3-5", "6-9", "10+"))
-                    + f" / 延長 {local['extra_share']:.1%}")
+                    + f" / 延長 {local['extra_share']:.1%}"
+                    + (f" / 先攻の勝率 {local['batting_first_win_share']:.1%}"
+                       if "batting_first_win_share" in local else ""))
             if local.get("blowout"):
                 lines.append(f"  地方大会 大差 20点以上 {local['blowout']['20+']:.2%} / 30点以上 "
                              f"{local['blowout']['30+']:.2%} / 最大 {local['blowout']['max']}点差")

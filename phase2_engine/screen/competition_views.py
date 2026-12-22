@@ -198,10 +198,7 @@ def bracket_layout(main: MainTournamentRuntimeState, scheduled) -> dict:
             }
             row = scheduled_matches.get(match_id)
             teams = (bracket_match.team1, bracket_match.team2)
-            scores = (
-                getattr(row, "team1_score", None),
-                getattr(row, "team2_score", None),
-            )
+            scores = _bracket_scores(bracket_match, row)
             drawn.append({
                 "match_id": match_id,
                 "round": bracket_match.round_no,
@@ -219,8 +216,8 @@ def bracket_layout(main: MainTournamentRuntimeState, scheduled) -> dict:
                 "team1_id": bracket_match.team1,
                 "team2_id": bracket_match.team2,
                 "winner_id": bracket_match.winner,
-                "team1_score": getattr(row, "team1_score", None),
-                "team2_score": getattr(row, "team2_score", None),
+                "team1_score": scores[0],
+                "team2_score": scores[1],
                 "match_date": getattr(row, "match_date", ""),
                 "status": bracket_match.status,
             })
@@ -299,15 +296,23 @@ def _round_name_of(main, round_no: int) -> str:
     return main.matches[ids[0]].round_name if ids else f"{round_no}回戦"
 
 
+def _bracket_scores(bracket_match, row) -> tuple:
+    """組み合わせの上・下の学校の得点。試合の記録（``row``）は先攻が team1 なので、逆なら入れ替える。"""
+    scores = getattr(row, "team1_score", None), getattr(row, "team2_score", None)
+    first = getattr(row, "team1_id", "")
+    return scores[::-1] if first and first == bracket_match.team2 != bracket_match.team1 else scores
+
+
 def _later_match(bracket_match, row) -> dict:
     """抽選で決める回戦の試合（抽選前は学校が空）。"""
+    scores = _bracket_scores(bracket_match, row)
     return {
         "match_id": bracket_match.match_id,
         "team1_id": bracket_match.team1,
         "team2_id": bracket_match.team2,
         "winner_id": bracket_match.winner,
-        "team1_score": getattr(row, "team1_score", None),
-        "team2_score": getattr(row, "team2_score", None),
+        "team1_score": scores[0],
+        "team2_score": scores[1],
         "match_date": getattr(row, "match_date", ""),
         "status": bracket_match.status,
     }
