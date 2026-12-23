@@ -265,13 +265,14 @@ class CoachIntakeTests(unittest.TestCase):
         annual(f, 2027)
         model = f[3].ability_generator.intake_model
         model.params = deepcopy(model.params)
+        clip = model.params['quality_model']['combined_clip']
         model.params['quality_model']['program_component']['weight'] = 1000
         f[2].intake_by_year[2027]['FAKE-A'] = 2.0
         profile = model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7)
-        self.assertEqual(3.5, profile.intake_quality_z)
+        self.assertEqual(clip['max'], profile.intake_quality_z)
         self.assertEqual(coach_z(100, 200 / 3), profile.coach_quality_z)
         f[2].intake_by_year[2027]['FAKE-A'] = -2.0
-        self.assertEqual(-3.5, model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7).intake_quality_z)
+        self.assertEqual(clip['min'], model.profile(school_id='FAKE-A', entry_year=2027, base_seed=7).intake_quality_z)
 
 
 if __name__ == '__main__':
