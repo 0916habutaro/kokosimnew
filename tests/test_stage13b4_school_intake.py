@@ -6,6 +6,7 @@ import statistics
 import tempfile
 import unittest
 from pathlib import Path
+from statistics import NormalDist
 from unittest.mock import patch
 
 from game_core.abilities import PlayerAbilityGenerator
@@ -462,7 +463,9 @@ class PrefectureComponentTests(unittest.TestCase):
     def setUp(self):
         self.model = SchoolIntakeModel(CONFIG_DIR)
         self.model.params = json.loads(json.dumps(self.model.params))
-        self.model.params["quality_model"]["prefecture_component"] = {"z_per_win_rate": 4.0}
+        self.model.params["quality_model"]["prefecture_component"] = {
+            "z_per_win_rate": 4.0, "weight_by_share": [[0.0, 0.0], [0.5, 1.0], [1.0, 1.0]]}
+        self.model.params["quality_model"].pop("rank_component", None)
         self.model._master_prefecture = {"SCH-A": "98", "SCH-B": "99", "SCH-B2": "99"}
 
         class Reputation:
@@ -480,17 +483,19 @@ class PrefectureComponentTests(unittest.TestCase):
 
     def test_term_follows_the_prefecture_strength_of_the_entry_year(self):
         # 全校（学校数の重み）の平均を引く：2026年 (0.6+0.45×2)/3 = 0.5、2027年 (0.55+0.5×2)/3
-        self.assertAlmostEqual(0.4, self.model.prefecture_z("SCH-A", 2025))     # 開始時の在籍は開始時の値
-        self.assertAlmostEqual(-0.2, self.model.prefecture_z("SCH-B", 2026))
+        self.assertAlmostEqual(0.4, self.model.prefecture_z("SCH-A", 2025, 0.0))     # 開始時の在籍は開始時の値
+        self.assertAlmostEqual(-0.2, self.model.prefecture_z("SCH-B", 2026, 0.0))
         center = (0.55 + 0.5 * 2) / 3
-        self.assertAlmostEqual(4 * (0.55 - center), self.model.prefecture_z("SCH-A", 2027))  # 更新された値
-        self.assertAlmostEqual(4 * (0.5 - center), self.model.prefecture_z("SCH-B", 2027))
-        self.assertEqual(0.0, self.model.prefecture_z("SCH-NONE", 2027))       # 県の分からない学校
+        self.assertAlmostEqual(4 * (0.55 - center), self.model.prefecture_z("SCH-A", 2027, 0.0))  # 更新された値
+        self.assertAlmostEqual(4 * (0.5 - center), self.model.prefecture_z("SCH-B", 2027, 0.0))
+        self.assertEqual(0.0, self.model.prefecture_z("SCH-NONE", 2027, 0.0))       # 県の分からない学校
 
-    def test_term_averages_to_zero_over_all_schools(self):
-        for year in (2026, 2027):
-            total = sum(self.model.prefecture_z(sid, year) for sid in ("SCH-A", "SCH-B", "SCH-B2"))
-            self.assertAlmostEqual(0.0, total)
+    def test_term_is_weighted_by_the_national_rank_of_the_school(self):
+        # 評判の順位（z を下からの割合に戻す）ごとの重み。下位の学校は県の強さで動かない
+        full = self.model.prefecture_z("SCH-A", 2026, 2.0)
+        self.assertAlmostEqual(0.4, full)
+        self.assertAlmostEqual(0.0, self.model.prefecture_z("SCH-A", 2026, -5.0), places=5)
+        self.assertAlmostEqual(full / 2, self.model.prefecture_z("SCH-A", 2026, NormalDist().inv_cdf(0.25)))
 
     def test_term_is_added_to_the_intake_quality(self):
         profile = self.model.profile(school_id="SCH-A", entry_year=2026, base_seed=7)
@@ -498,6 +503,31 @@ class PrefectureComponentTests(unittest.TestCase):
         self.model.params["quality_model"].pop("prefecture_component")
         plain = self.model.profile(school_id="SCH-A", entry_year=2026, base_seed=7)
         self.assertAlmostEqual(plain.intake_quality_z + 0.4, profile.intake_quality_z, places=5)
+
+
+class RankComponentTests(unittest.TestCase):
+    """評判の順位による入部品質の調整（quality_model.rank_component）。"""
+
+    def test_adjustment_follows_the_rank_and_is_added_to_the_intake_quality(self):
+        model = SchoolIntakeModel(CONFIG_DIR)
+        model.params = json.loads(json.dumps(model.params))
+        model.params["quality_model"]["rank_component"] = {"z_by_share": [[0.0, 0.0], [0.5, -0.4], [1.0, 0.2]]}
+        self.assertAlmostEqual(-0.4, model.rank_z(0.0))
+        self.assertAlmostEqual(-0.1, model.rank_z(NormalDist().inv_cdf(0.75)))
+        profile = model.profile(school_id="SCH-FAKE", entry_year=2026, base_seed=7)
+        model.params["quality_model"].pop("rank_component")
+        plain = model.profile(school_id="SCH-FAKE", entry_year=2026, base_seed=7)
+        self.assertAlmostEqual(plain.intake_quality_z + profile.rank_quality_z, profile.intake_quality_z, places=5)
+
+    def test_better_ranked_schools_keep_the_better_quality(self):
+        # 本番の設定で、公立・私立それぞれ、順位が上の学校の入部品質（当たり年を除く）が下がらない
+        model = SchoolIntakeModel(CONFIG_DIR)
+        weight = model.params["quality_model"]["program_component"]["weight"]
+        for owner in ("prefectural", "private"):
+            model.ownership = lambda school_id, owner=owner: owner
+            values = [z * weight + model.rank_z(z) + model.private_z("SCH-FAKE", z)
+                      for z in (NormalDist().inv_cdf(n / 1000) for n in range(1, 1000))]
+            self.assertEqual(values, sorted(values), owner)
 
 
 class PublicCohortTailTests(unittest.TestCase):

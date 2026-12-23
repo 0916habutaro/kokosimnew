@@ -291,6 +291,23 @@ def validate_player_generation(
 
 
 
+def _share_points(rule: Any, component: str, key: str) -> list[float]:
+    """``[[全校の中の順位（下からの割合）, 値], …]`` を確かめ、値だけを返す。"""
+    points = rule.get(key) if isinstance(rule, dict) else None
+    if not isinstance(points, list) or len(points) < 2:
+        raise ValueError(f"school intake: {component}.{key} needs 2 or more [share, value] points")
+    values, last = [], -1.0
+    for index, point in enumerate(points):
+        if not isinstance(point, list) or len(point) != 2:
+            raise ValueError(f"school intake: {component}.{key} points must be [share, value]")
+        share = _require_number(point[0], f"school_intake.{component}.{key}[{index}][0]")
+        if not 0.0 <= share <= 1.0 or share <= last:
+            raise ValueError(f"school intake: {component} shares must rise within 0〜1")
+        values.append(_require_number(point[1], f"school_intake.{component}.{key}[{index}][1]"))
+        last = share
+    return values
+
+
 def validate_school_intake(
     document: ConfigDocument,
     *,
@@ -344,20 +361,9 @@ def validate_school_intake(
 
     private = quality.get("private_component")
     if private is not None:
-        points = private.get("z_by_share") if isinstance(private, dict) else None
-        if not isinstance(points, list) or len(points) < 2:
-            raise ValueError("school intake: private_component.z_by_share needs 2 or more [share, z] points")
-        last = -1.0
-        for index, point in enumerate(points):
-            if not isinstance(point, list) or len(point) != 2:
-                raise ValueError("school intake: private_component.z_by_share points must be [share, z]")
-            share = _require_number(point[0], f"school_intake.private_component.z_by_share[{index}][0]")
-            value = _require_number(point[1], f"school_intake.private_component.z_by_share[{index}][1]")
-            if not 0.0 <= share <= 1.0 or share <= last:
-                raise ValueError("school intake: private_component shares must rise within 0〜1")
-            if value < 0:
-                raise ValueError("school intake: private_component values must be >= 0")
-            last = share
+        values = _share_points(private, "private_component", "z_by_share")
+        if min(values) < 0:
+            raise ValueError("school intake: private_component values must be >= 0")
 
     public = quality.get("public_component")
     if public is not None:
@@ -384,6 +390,13 @@ def validate_school_intake(
         if not isinstance(prefecture, dict) or _require_number(
                 prefecture.get("z_per_win_rate"), "school_intake.prefecture_component.z_per_win_rate") < 0:
             raise ValueError("school intake: prefecture_component.z_per_win_rate must be >= 0")
+        weights = _share_points(prefecture, "prefecture_component", "weight_by_share")
+        if min(weights) < 0:
+            raise ValueError("school intake: prefecture_component weights must be >= 0")
+
+    rank = quality.get("rank_component")
+    if rank is not None:
+        _share_points(rank, "rank_component", "z_by_share")
 
     clip = quality.get("combined_clip")
     if not isinstance(clip, dict):

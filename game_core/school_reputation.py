@@ -104,13 +104,12 @@ class SchoolReputation:
             school_id: factors.get(code, 1.0) for school_id, code in prefecture_of.items()
         }
         self.base = self._base_points(root / "historical_data", root / "data")
-        self.prefecture_offsets: dict[str, float] = {}
         self.local_ratings: dict[str, float] = {}
         # 連合チームのレーティングを当てた学校・地方大会の試合のない学校（県の下位の値）
         self.union_rated: set[str] = set()
         self.no_data: set[str] = set()
         self.local_finishes: dict[str, dict[int, int]] = {}
-        self._add_summer_local(root / "historical_data", prefecture_of, win_rates)
+        self._add_summer_local(root / "historical_data", prefecture_of)
         # 学校ID → 最も下に置く理由（"union" 連合チーム、"absent" 出なかった）
         self.bottom = self._bottom_schools(root)
         self._minimum_share = 0.0
@@ -203,21 +202,17 @@ class SchoolReputation:
         known = set(self.school_ids)
         return {sid: kind for sid, kind in out.items() if sid in known}
 
-    def _add_summer_local(self, history: Path, prefecture_of: dict[str, str],
-                          win_rate: dict[str, float]) -> None:
-        """夏の地方大会の結果（県の中の強さと毎年の勝ち上がり）を点に足す。"""
+    def _add_summer_local(self, history: Path, prefecture_of: dict[str, str]) -> None:
+        """夏の地方大会の結果（県の中の強さと毎年の勝ち上がり）を点に足す。
+
+        県の重みは、レーティングが初期値より高い分だけに掛ける。県の強さは甲子園に出た学校の
+        勝率から求めた値なので、県の中位・下位の学校まで同じように上げ下げしない。"""
         config = self.config.get("summer_local")
         games = _rows(history / "summer_local_games.csv")
         if not config or not games:
             return
-        strength = self.config["prefecture_strength"]
         elo = config["elo"]
         initial = float(elo["initial"])
-        # 県どうしの差：甲子園の勝率（直近の年。5割に寄せた値）が5割より高い県の学校ほど、レーティングを上げる
-        self.prefecture_offsets = {
-            code: float(strength["elo_offset_per_win_rate"]) * (rate - 0.5)
-            for code, rate in win_rate.items()
-        }
         quantile = float(config["no_data_rating_quantile"])
         # 連合チームは、単独で出た学校の県の下位（no_data_rating_quantile）から始める
         first = self._elo(games, elo)
@@ -229,10 +224,10 @@ class SchoolReputation:
         )
         points: dict[str, float] = defaultdict(float)
         for school_id, rating in self.local_ratings.items():
-            offset = self.prefecture_offsets.get(prefecture_of.get(school_id, ""), 0.0)
-            points[school_id] += (
-                float(config["rating_points_per_400"]) * (rating - initial + offset) / 400.0
-            )
+            gain = rating - initial
+            if gain > 0:
+                gain *= self._school_factors.get(school_id, 1.0)
+            points[school_id] += float(config["rating_points_per_400"]) * gain / 400.0
         finish_points = {int(n): float(v) for n, v in config["finish_points"].items()}
         half_life = float(config["finish_half_life_years"])
         last_year = max(int(game["year"]) for game in games)

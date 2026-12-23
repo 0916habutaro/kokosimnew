@@ -1,7 +1,7 @@
 {
   "config_id": "school_reputation_v1",
-  "revision": 9,
-  "status": "tuned_2026_11_30",
+  "revision": 10,
+  "status": "tuned_2026_12_23",
   "description_ja": "学校の評判の初期値（ゲーム開始時点。game_definition.md §10「初期の勢力図」）。実際の甲子園の出場（historical_data/koshien_entrants.csv、1915年〜）・通算（koshien_records.csv）と直前の結果（2026年選抜・2025年夏・2025年秋）から点を出し、出場の重みは4年で半分にする。学校ごとの通算勝利・優勝回数は初期評判に加点しない。評判の順位を入部品質の学校成分（school_intake_v1 の program_component と同じ平均・広がりの z）に変える。実際の記録は読むだけで、評判はゲームのデータ。",
   "reference_year": 2026,
   "recency_half_life_years": 4.0,
@@ -36,9 +36,8 @@
     "description_ja": "県どうしの差。その県の甲子園（春夏）の直近の勝率（koshien_games.csv の years の年の県どうしの試合。同じ県どうし・引き分け・不戦は数えない）を、試合の少ない県のぶれを抑えるため5割に寄せた値 (勝ち + shrink_games×0.5)/(試合 + shrink_games) から。通算勝率（koshien_records.csv）は、直近20年との順位相関が0.60しかなく四国を高く・大阪などを低く見るので使わない",
     "years": [2006, 2025],
     "shrink_games": 32,
-    "elo_offset_per_win_rate": 2500,
-    "scale": 8.0,
-    "min_factor": 0.35,
+    "scale": 5.0,
+    "min_factor": 0.5,
     "weighted_appearance_kinds": ["summer", "spring", "jingu"]
   },
   "noise": {
@@ -62,13 +61,12 @@
     "rank_labels": "画面に出す評判のランク。全校の中の順位（下からの割合）がこの値以上ならそのランク",
     "recent_summer_floor": "直近3年に夏の甲子園に出場した学校の初期評判はC以上。C未満の順位枠を他校で埋め、代表校が連合・不参加の扱いでも下限を適用する。評判点と全国の各ランクの枠数は維持する",
     "summer_local.elo": "勝ち負けと点差のレーティング。k は1試合で動く大きさ、year_carry は年度が変わるときに初期値から離れている分を残す割合（最近ほど重く）",
-    "summer_local.rating_points_per_400": "レーティングが初期値より400高いときの点（県どうしの差を足したあと）",
+    "summer_local.rating_points_per_400": "レーティングが初期値より400高いときの点。初期値より高い分には県の重み（prefecture_strength.scale）を掛け、低い分にはそのままの点を使う",
     "summer_local.no_data_rating_quantile": "単独でも連合チームでも地方大会の試合がない学校のレーティング。県の中で下から何割の位置の値にするか（平均ではなく下位とみなす）。連合チームで出た学校は、その連合チームのレーティング",
     "summer_local.finish_points": "その年の勝ち上がり（1 優勝・2 準優勝・4 ベスト4・8 ベスト8・16 ベスト16）の点。finish_half_life_years 年前の点は半分",
     "prefecture_strength.years": "県の勝率に使う甲子園の試合の年（最初・最後）",
     "prefecture_strength.shrink_games": "5割に寄せる強さ k（5割の試合を k 試合足す）。県ごとの真の差のばらつき（約0.09）と試合数による揺れ（約0.07）から見積もった",
-    "prefecture_strength.elo_offset_per_win_rate": "甲子園の勝率が5割から0.1高い県の学校は、レーティングを250上げる。2026年7月1日の2シードで、勝ち上がり点の係数8・Elo補正1000の試行では県の強さとS〜B割合の順位相関は0.35。Elo補正を2500、下限を0.35にすると0.56、Bの県間標準偏差は1.71から1.56になった",
-    "prefecture_strength.scale": "夏の地方大会の勝ち上がり・夏と選抜と神宮の年別出場・通算出場の補完・2025年夏と秋季県大会の直前加点に、max(min_factor, 1＋scale×（勝率−0.5）) を掛ける。係数10の試行より勝ち上がり点の重みを抑え、下限0.35で弱い県の実績にも点を残す。史実上位・下位10県の最強校の総合差は2シードで5.63点から5.46点になった",
+    "prefecture_strength.scale": "夏の地方大会のレーティング（初期値より高い分）と勝ち上がり・夏と選抜と神宮の年別出場・通算出場の補完・2025年夏と秋季県大会の直前加点に、max(min_factor, 1＋scale×（勝率−0.5）) を掛ける。県の強さは甲子園に出た学校の勝率なので、実績のある学校の点だけを動かす。revision 9 までは県内の全校のレーティングを同じだけ上げ下げしていて（勝率0.1につき250）、大阪は172校の84%がC以上、北海道は192校の95%がEになり、強い県の県大会は接戦ばかり、弱い県は大差ばかりだった（2026-12-23）",
     "prefecture_strength.weighted_appearance_kinds": "年別出場の点に県の重みを掛ける大会。20261129・20261130の初期評判では、選抜も含めると順位相関が平均0.47から0.56になり、鳥取は両シードで2校になった。地区の成績を表す2026年選抜と2025年秋季地区大会の直前加点には各大会の点をそのまま使う"
   }
 }
