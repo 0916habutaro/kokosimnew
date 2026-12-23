@@ -537,3 +537,5 @@ HS0535,ベースボールチャンネル,21世紀枠出場校一覧（2011〜202
 HS0536,ベースボールチャンネル,21世紀枠出場校一覧（2021〜2026年の選抜の21世紀枠。二次資料）,https://www.baseballchannel.jp/etc/121058/3/,2026-11-23,secondary
 HS0537,高校野球史 甲子園篇,甲子園の大会ごとの全試合結果（2006〜2025年の夏・選抜のうち22大会。大会ごとのページ ?season=…&m_id=…。二次資料）,https://data-man.com/kokoyakyu/meeting/,2026-11-25,secondary
 HS0538,高校野球ドットコム,甲子園の大会結果（2021〜2025年の夏・2023〜2025年の選抜の8大会。大会ごとのページ /tournaments/番号。二次資料）,https://www.hb-nippon.com/tournaments/,2026-11-25,secondary
+HS0539,高校野球ドットコム,未来富山の学校ページ（正式名称 富山みらい高等学院・富山市。2025年富山大会の決勝と甲子園2回戦を同じ学校の試合として載せる）,https://www.hb-nippon.com/teams/5617,2026-12-23,secondary
+HS0540,OmyuTech,富山みらい高等学院（高校硬式・富山）の成績（2025年選手権富山大会優勝・選手権大会1試合。富山県高野連の加盟校ページ SRC000181 と同じ配信元）,https://baseball.omyutech.com/teamTotalStats.action?teamId=39655,2026-12-23,secondary
