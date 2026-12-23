@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 import shutil
 from statistics import mean, pstdev
@@ -217,11 +218,14 @@ class SummerLocalTests(unittest.TestCase):
         ]
         self.assertGreater(len(below) / len(self.reputation.union_rated), 0.8)
 
-    def test_prefecture_offset_follows_koshien_win_rate(self):
-        offsets = self.reputation.prefecture_offsets
-        self.assertEqual(47, len(offsets))
-        self.assertGreater(max(offsets.values()), 0)
-        self.assertLess(min(offsets.values()), 0)
+    def test_strong_prefecture_does_not_lift_all_of_its_schools(self):
+        # 県の強さは甲子園に出た学校の勝率なので、県の真ん中の学校の全国の順位は県の強さに引きずられない
+        by_prefecture = {}
+        for school_id in self.reputation.school_ids:
+            by_prefecture.setdefault(self.prefecture[school_id], []).append(
+                self.reputation.program_z(school_id, None))
+        middles = [sorted(values)[len(values) // 2] for values in by_prefecture.values()]
+        self.assertLess(max(middles) - min(middles), 1.2)
 
 
 def _write(path: Path, columns, rows) -> None:
@@ -369,6 +373,31 @@ class PrefectureWinRateTests(unittest.TestCase):
             with self.subTest(school=school):
                 self.assertAlmostEqual(independent + factor * weighted, reputation.base[school])
         self.assertGreater(reputation.program_z("SCHX2", 7), reputation.program_z("SCHX4", 7))
+
+    def test_factor_applies_only_to_ratings_above_the_average(self):
+        # 強い県98・弱い県99で、同じ試合の結果。平均より上の学校の点だけが県の重みで変わる
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config/abilities"
+            config.mkdir(parents=True)
+            shutil.copy(ROOT / "config/abilities/school_intake_v1.json", config)
+            payload = json.loads((ROOT / "config/abilities/school_reputation_v1.json").read_text(encoding="utf-8"))
+            payload["summer_local"]["finish_points"] = {"1": 0.0}
+            (config / "school_reputation_v1.json").write_text(json.dumps(payload), encoding="utf-8")
+            _write(root / "data/master/schools.csv", ("school_id", "prefecture_code"),
+                   [(f"SCH{side}{code}", code) for code in ("98", "99") for side in "WL"])
+            history = root / "historical_data"
+            _write(history / "koshien_games.csv", self.COLUMNS, [self._row(2025, "98", "99")] * 64)
+            games = []
+            for code in ("98", "99"):
+                game = _game("勝", f"SCHW{code}", "負", f"SCHL{code}", 8, 0, "2025-07-10")
+                games.append({**game, "prefecture_code": code, "tournament": f"2025年架空{code}大会", "round_label": "決勝"})
+            _write(history / "summer_local_games.csv", GAME_COLUMNS, games)
+            reputation = SchoolReputation(root)
+        self.assertGreater(reputation.base["SCHW98"], reputation.base["SCHW99"])
+        self.assertGreater(reputation.base["SCHW99"], 0)
+        self.assertLess(reputation.base["SCHL98"], 0)
+        self.assertAlmostEqual(reputation.base["SCHL98"], reputation.base["SCHL99"])
 
     def test_counts_only_decided_games_between_prefectures_and_shrinks_to_half(self):
         from types import SimpleNamespace

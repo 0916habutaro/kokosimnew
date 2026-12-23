@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, fields, replace
 import math
 from datetime import date
 from pathlib import Path
+from statistics import NormalDist
 from typing import Iterable, Iterator, Mapping, Sequence
 
 from phase2_engine.randomness import gauss_for, rng_for, uniform_for
@@ -43,8 +44,10 @@ class SchoolIntakeProfile:
     private_quality_z: float = 0.0
     # 甲子園の実績のある公立の上乗せ（quality_model.public_component。直近の出場回数で）
     public_quality_z: float = 0.0
-    # 県の強さの項（quality_model.prefecture_component。入学年度の県の強さで）
+    # 県の強さの項（quality_model.prefecture_component。入学年度の県の強さで、評判の上位校だけに）
     prefecture_quality_z: float = 0.0
+    # 評判の順位による調整（quality_model.rank_component。中位を下げ上位を上げる）
+    rank_quality_z: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -210,8 +213,9 @@ class SchoolIntakeModel:
         combined += coach_z
         private_z = self.private_z(school_id, program_z)
         public_z = self.public_z(school_id, entry_year)
-        prefecture_z = self.prefecture_z(school_id, entry_year)
-        combined += private_z + public_z + prefecture_z
+        prefecture_z = self.prefecture_z(school_id, entry_year, program_z)
+        rank_z = self.rank_z(program_z)
+        combined += private_z + public_z + prefecture_z + rank_z
         clip = quality["combined_clip"]
         combined = _clamp_float(
             combined,
@@ -236,6 +240,7 @@ class SchoolIntakeModel:
             private_quality_z=private_z,
             public_quality_z=public_z,
             prefecture_quality_z=prefecture_z,
+            rank_quality_z=rank_z,
         )
 
 
@@ -283,12 +288,14 @@ class SchoolIntakeModel:
             self._prefecture_centers[key] = cached
         return cached
 
-    def prefecture_z(self, school_id: str, entry_year: int) -> float:
+    def prefecture_z(self, school_id: str, entry_year: int, program_z: float) -> float:
         """県の強さの入部品質の項（``quality_model.prefecture_component``）。
 
-        ``z_per_win_rate`` ×（県の強さ − 全校の平均）。県の強さはゲームの中で更新される値
+        ``z_per_win_rate`` ×（県の強さ − 全校の平均）× ``weight_by_share``。県の強さはゲームの中で更新される値
         （``AnnualReputation.prefecture_intake_rate``。入学年度の4月の値）。評判を持たないときは開始時の値。
-        平均は全校（学校数の重み）の県の強さで、全国では0になる（学校の多い県が強くても全国を底上げしない）。
+        平均は全校（学校数の重み）の県の強さ（学校の多い県が強くても全国を底上げしない）。
+        ``weight_by_share`` は全国の評判の順位（下からの割合）ごとの重み。県の強さは甲子園に出た学校の
+        勝率なので、上位の学校だけに効かせ、県の中位・下位の学校は動かさない。
         強い県には良い選手が集まり、弱い県でも甲子園で勝てば県の強さが上がって集まりやすくなる。"""
         rule = self.params["quality_model"].get("prefecture_component")
         if not rule:
@@ -297,7 +304,21 @@ class SchoolIntakeModel:
         if not code:
             return 0.0
         rate = self._prefecture_rate(code, entry_year)
-        return float(rule["z_per_win_rate"]) * (rate - self._prefecture_center(entry_year))
+        weight = interpolate(rule["weight_by_share"], self._program_share(program_z))
+        return float(rule["z_per_win_rate"]) * (rate - self._prefecture_center(entry_year)) * weight
+
+    def _program_share(self, program_z: float) -> float:
+        """全校の中の評判の順位（下からの割合）。学校成分 z は順位の正規変換なので z から戻す。"""
+        program = self.params["quality_model"]["program_component"]
+        return NormalDist(float(program["mean"]), float(program["stddev"])).cdf(program_z)
+
+    def rank_z(self, program_z: float) -> float:
+        """評判の順位による入部品質の調整（``quality_model.rank_component``）。
+
+        全校の中の評判の順位（下からの割合）で、``z_by_share`` の点の間を直線でつないだ値。
+        学校成分は順位の正規変換なので、強豪と県の2番手以下の差が実際より小さい。中位を下げ上位を上げて差を付ける。"""
+        rule = self.params["quality_model"].get("rank_component")
+        return interpolate(rule["z_by_share"], self._program_share(program_z)) if rule else 0.0
 
     def _load_public_types(self) -> frozenset[str]:
         if self._public_types is None:
@@ -340,19 +361,15 @@ class SchoolIntakeModel:
         """私立の入部品質の上乗せ（``quality_model.private_component``）。
 
         公立（21世紀枠の設定 ``senbatsu_selection_v1`` の ``public_ownership_types``）でも国立などでもない
-        私立（設置者 ``private``）だけ。全校の中の評判の順位（下からの割合。学校成分 z は順位の
-        正規変換なので z から戻す）で、``z_by_share`` の点の間を直線でつないだ値（なだらかに変わる）。"""
+        私立（設置者 ``private``）だけ。全校の中の評判の順位（下からの割合）で、``z_by_share`` の
+        点の間を直線でつないだ値（なだらかに変わる）。"""
         rule = self.params["quality_model"].get("private_component")
         if not rule:
             return 0.0
         ownership = self._ownership_of(school_id)
         if ownership != "private" or ownership in self._load_public_types():
             return 0.0
-        from statistics import NormalDist
-
-        program = self.params["quality_model"]["program_component"]
-        share = NormalDist(float(program["mean"]), float(program["stddev"])).cdf(program_z)
-        return interpolate(rule["z_by_share"], share)
+        return interpolate(rule["z_by_share"], self._program_share(program_z))
 
 @dataclass(frozen=True)
 class PlayerTalent:
