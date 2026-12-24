@@ -1605,11 +1605,15 @@ function bracketRow(main, name, basis) {
   const part = (list, low) => list.filter((e) => (e.y < split.at) === low);
   const rounds = final ? main.total_rounds - 1 : main.total_rounds;
   const inner = main.matches.filter((m) => m !== final);
-  const count = Math.max(part(main.rows, true).length, part(main.rows, false).length);
+  // 決勝に出る左右の線が同じ高さで向かい合うように、上にある側の山を下げる
+  const reach = final ? [...final.children].sort((a, b) => a.y - b.y).map((c, i) => c.y - top[i]) : [0, 0];
+  const shift = reach.map((y) => Math.max(...reach) - y);
+  const start = top.map((y, i) => y - shift[i]);
+  const count = Math.max(...[true, false].map((low, i) => part(main.rows, low).length + shift[i]));
   const half = (low) => bracketHalf(main, part(main.rows, low), part(inner, low), name, basis,
-    { rounds, mirror: !low, y0: low ? top[0] : top[1], count, col: COL_W });
+    { rounds, mirror: !low, y0: start[low ? 0 : 1], count, col: COL_W });
   row.append(half(true));
-  row.append(final ? finalCenter(main, final, name, top, count) : laterRounds(later, name, main.champion_after_draw));
+  row.append(final ? finalCenter(main, final, name, start, count) : laterRounds(later, name, main.champion_after_draw));
   row.append(half(false));
   return row;
 }
@@ -1719,14 +1723,14 @@ function bracketHit(layer, m, x, y) {
   layer.append(hit);
 }
 
-// 左右に分けた表の中央：決勝の線、その上に優勝校、下に3位決定戦
-function finalCenter(main, final, name, top, count) {
+// 左右に分けた表の中央：決勝の線、その上に優勝校、下に3位決定戦。start は左右の表のいちばん上に当たる行
+function finalCenter(main, final, name, start, count) {
   const box = document.createElement("div");
   box.className = "paper-center";
   const champion = main.champion_id;
   const label = champion ? teamParts(name(champion))[0] : "";
   const width = Math.max(190, label.length * 26 + 24), height = HEAD_H + count * ROW + 8, cx = width / 2;
-  const Y = (y, side) => HEAD_H + (y - top[side]) * ROW + ROW / 2;
+  const Y = (y, side) => HEAD_H + (y - start[side]) * ROW + ROW / 2;
   const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, width, height });
   const lines = svgEl("g"), texts = svgEl("g"), hits = svgEl("g");
   svg.append(lines, texts, hits);
