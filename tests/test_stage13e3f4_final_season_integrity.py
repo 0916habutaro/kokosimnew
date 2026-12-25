@@ -99,12 +99,11 @@ class Stage13E3F4FinalSeasonIntegrityStaticTests(unittest.TestCase):
             for r in self.report["open_research"]
         }
         self.assertEqual({
-            "RS2026022": "awaiting_publication",
             "RS2026025": "design_pending",
             "RS2026026": "design_pending",
         }, issues)
-        self.assertEqual(1, self.report["summary"]["blank_main_calendar_count"])
-        self.assertEqual(3, self.report["summary"]["open_research_count"])
+        self.assertEqual(0, self.report["summary"]["blank_main_calendar_count"])
+        self.assertEqual(2, self.report["summary"]["open_research_count"])
         self.assertIn(
             "DEFERRED", {c["status"] for c in self.report["checks"]}
         )
@@ -215,9 +214,7 @@ class Stage13E3F4FinalSeasonIntegrityRuntimeTests(unittest.TestCase):
             DATA, year=YEAR, live_audit=cls.audit
         )
 
-    def test_complete_runtime_with_jingu_played_in_its_period(self):
-        # 神宮大会の試合ごとの日付は公表待ちのまま（データは空）だが、
-        # 開催期間の各日を試合日の候補にして行う
+    def test_complete_runtime(self):
         self.assertTrue(self.report["ok"], self.report["checks"])
         self.assertEqual(
             162, self.report["summary"]["simulated_completed_competition_count"]

@@ -60,6 +60,7 @@ def redraw_rounds(plan: dict | None, total_rounds: int) -> dict[int, int]:
 def match_dates(plan: dict, main, calendar_dates: list[str]) -> dict[str, str]:
     """試合ID → 試合日。各回戦の試合（不戦勝を除く）を上から順に日へ入れる。
 
+    ``byes_first`` の計画は、どちらの学校も前の回戦に試合がない試合を先に入れる。
     計画の試合数・日数が組み合わせ表や日程と合わなければ空（いつもの割り当て）。"""
     days = plan.get("days") or []
     if len(days) > len(calendar_dates):
@@ -71,6 +72,16 @@ def match_dates(plan: dict, main, calendar_dates: list[str]) -> dict[str, str]:
             if not main.matches[match_id].is_bye
             and main.matches[match_id].status != "bye"
         ]
+    if plan.get("byes_first"):
+        for round_no in range(2, main.total_rounds + 1):
+            # 組み合わせ表の i 番目の試合には、前の回戦の 2i・2i+1 番目の勝者が進む
+            before = main.match_ids_by_round[round_no - 1]
+            playing = set(queues[round_no - 1])
+            order = {
+                match_id: bool(playing & set(before[2 * index:2 * index + 2]))
+                for index, match_id in enumerate(main.match_ids_by_round[round_no])
+            }
+            queues[round_no].sort(key=order.__getitem__)
     out: dict[str, str] = {}
     for day, entries in zip(calendar_dates, days):
         for key, count in entries:

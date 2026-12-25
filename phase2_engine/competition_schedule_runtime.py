@@ -50,7 +50,7 @@ def _calendar_dates(calendar_row: Mapping[str, str]) -> list[str]:
         calendar_row.get("start_date") and calendar_row.get("end_date")
     ):
         return dates
-    # 試合ごとの日付を出典で確認できず開催期間だけが分かる大会（神宮大会）は、
+    # 試合ごとの日付を出典で確認できず開催期間だけが分かる大会は、
     # 開催期間の各日を試合日の候補にする。データには日付を書き足さない。
     start = date.fromisoformat(calendar_row["start_date"])
     end = date.fromisoformat(calendar_row["end_date"])

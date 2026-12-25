@@ -60,7 +60,7 @@ class Stage13E3F1FullSeasonBlockerAuditTests(
             162,
             summary["competition_count"],
         )
-        # 神宮大会も開催期間の各日を試合日の候補にして行うので、全大会が終わる
+        # 全大会が終わる
         self.assertEqual(
             162,
             summary[

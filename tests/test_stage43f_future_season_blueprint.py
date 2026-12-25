@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from phase2_engine.future_season_blueprint import (
+    _project_days,
     BASE_YEAR, GAME_PROJECTION, _project_day,
     build_future_season_blueprint,
 )
@@ -79,11 +80,7 @@ class Stage43FFutureSeasonBlueprintTests(unittest.TestCase):
                     self.assertTrue(day.startswith("2027-"))
 
     def test_missing_2026_game_days_are_not_invented(self):
-        jinguu = next(
-            r for r in self.blueprint["calendars"]
-            if r["competition_id"] == "CMP000003"
-        )
-        self.assertEqual("", jinguu["game_date_list"])
+        self.assertEqual("", _project_days("", 2027))
 
     def test_stage_calendars_are_projections_not_2026_verified_results(self):
         for row in self.blueprint["stage_calendars"]:

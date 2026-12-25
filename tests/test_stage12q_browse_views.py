@@ -148,9 +148,11 @@ class Stage12QBrowseViewsTests(unittest.TestCase):
         )
 
     def test_undated_competition_is_preserved(self):
-        views = build_season_browse_views(
-            self._season(), self.repo, self.calendar
-        )
+        calendar = [
+            {**row, "game_date_list": ""} if row["competition_id"] == "CMP000003" else row
+            for row in self.calendar
+        ]
+        views = build_season_browse_views(self._season(), self.repo, calendar)
         jingu = next(
             row for row in views.matches_by_date
             if row.competition_id == "CMP000003"

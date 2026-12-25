@@ -12,7 +12,12 @@ BYE_LAYOUT_SPREAD = "spread"
 BYE_LAYOUT_PAIRED = "paired"
 # 不戦勝の置き方（game_definition.md §8）。夏の甲子園は、2回戦から始まる学校
 # どうしが2回戦で対戦する形（49校なら1回戦17試合、2回戦16試合）
-BYE_LAYOUTS = {"national_championship": BYE_LAYOUT_PAIRED}
+# 1回戦の勝者どうしが2回戦で当たらないよう、1回戦を2回戦の別々の試合に分ける（神宮大会）
+BYE_LAYOUT_SEPARATE = "separate"
+BYE_LAYOUTS = {
+    "national_championship": BYE_LAYOUT_PAIRED,
+    "national_autumn_championship": BYE_LAYOUT_SEPARATE,
+}
 
 
 def bye_layout_for(competition_type: str) -> str:
@@ -125,6 +130,9 @@ def generate_main_slots(
     2回戦で対戦するよう不戦勝を2つずつ組にし、奇数なら1校だけ1回戦の勝者と
     当たる。組と学校の位置は抽選（乱数）で決める。
 
+    ``bye_layout=BYE_LAYOUT_SEPARATE``（神宮大会）：1回戦の勝者は、2回戦から
+    始まる学校と当たる（1回戦の試合を2回戦の別々の試合に分ける）。
+
     ``separation``（選抜）：同じ都道府県・同じ地区の学校を組み合わせ表の別の
     ゾーン・ブロックに振り分けてから抽選する（``separated_slots``）。
 
@@ -202,6 +210,13 @@ def generate_main_slots(
     if len(bye_slots) < bye_count:
         pair_order = list(range(0, bracket_size, 2))
         pair_order = shuffled(pair_order, base_seed, f"{namespace}:bye_pair_order")
+        if bye_layout == BYE_LAYOUT_SEPARATE:
+            # 後ろの組ほど1回戦の試合になる。2回戦の同じ試合に2つ入らないように選ぶ
+            games: dict[int, int] = {}
+            for left in reversed(pair_order):
+                if len(games) < len(teams) - bracket_size // 2:
+                    games.setdefault(left // 4, left)
+            pair_order = [p for p in pair_order if p not in games.values()] + list(games.values())
         # 1回戦から出すシードの相手は、ほかに置き場がないときだけ不戦勝にする
         for allow_seed_pairs in (False, True):
             for left in pair_order:
