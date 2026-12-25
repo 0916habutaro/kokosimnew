@@ -37,7 +37,7 @@ RFR000035,CMP000011,spring,REG09,prefectural_result,CMP000139,36,rank_range,1,2,
 RFR000036,CMP000011,spring,REG09,prefectural_result,CMP000141,37,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC001,,2026-10-05,
 RFR000037,CMP000011,spring,REG09,prefectural_result,CMP000143,38,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC001,,2026-10-05,
 RFR000038,CMP000011,spring,REG09,prefectural_result,CMP000145,39,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC001,,2026-10-05,
-RFR000039,CMP000012,spring,REG10,national_invitational_participants,CMP000001,,participants_from_region,,,6,10,direct,,no,no,REG10,2026,P2SRC001,P2SRC162,2026-10-05,2026は九州地区の選抜出場6校を推薦出場として先に確保。
+RFR000039,CMP000012,spring,REG10,national_invitational_participants,CMP000001,,participants_from_region,,,6,10,direct,,no,no,REG10,2026,P2SRC001,P2SRC162,2026-10-05,2026は九州地区の選抜出場6校を推薦出場として先に確保。この枠の学校は春季県大会を免除する（game_definition.md §8）。
 RFR000040,CMP000012,spring,REG10,prefectural_result,CMP000147,40,rank_range,1,1,1,20,direct,,yes,yes,,2026,P2SRC001,P2SRC162,2026-10-05,推薦校との重複は除外し、県大会順位の次位から規定枠まで補充。
 RFR000041,CMP000012,spring,REG10,prefectural_result,CMP000149,41,rank_range,1,1,1,20,direct,,yes,yes,,2026,P2SRC001,P2SRC162,2026-10-05,推薦校との重複は除外し、県大会順位の次位から規定枠まで補充。
 RFR000042,CMP000012,spring,REG10,prefectural_result,CMP000151,42,rank_range,1,1,1,20,direct,,yes,yes,,2026,P2SRC001,P2SRC162,2026-10-05,推薦校との重複は除外し、県大会順位の次位から規定枠まで補充。

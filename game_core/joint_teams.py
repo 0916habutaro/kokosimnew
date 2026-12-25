@@ -133,7 +133,11 @@ def form_unions(
 def apply_to_annual(annual, plan: UnionPlan):
     """大会の入力（``AnnualCompetitionInput``）から、連合の代表校以外と出ない学校を外す。
     代表校は元の学校の枠（組・シード・予選免除）のまま出る。"""
-    removed = plan.removed()
+    return without_schools(annual, plan.removed())
+
+
+def without_schools(annual, removed):
+    """大会の入力（``AnnualCompetitionInput``）から、出ない学校を外す（出場校・組・シードなど）。"""
     if not removed:
         return annual
     changes = {}

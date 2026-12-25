@@ -58,6 +58,8 @@ PREFECTURAL = "prefectural:"
 # 夏の甲子園と、その出場校が予選・シード決めを免除される秋季大会
 KOSHIEN_TYPE = "national_championship"
 KOSHIEN_EXEMPT_TYPES = ("autumn_prefectural",)
+# 春季地区大会の、選抜の出場校の推薦枠（regional_feeder_rules.csv の source_type）
+INVITED_SOURCE = "national_invitational_participants"
 KOSHIEN_EXEMPT_STAGES = ("SEED_EVENT", "BRANCH_QUALIFIER", "PRELIMINARY_QUALIFIER")
 
 
@@ -1034,6 +1036,31 @@ class LiveSeasonDependencyRuntimeState:
                     ]
         return annual
 
+    # ---- 選抜に出た学校の春季県大会の免除（game_definition.md §8） ----
+
+    def _invited_from_region(self, rule: Mapping[str, str]) -> list[str]:
+        """選抜の推薦枠（春季九州）で地区大会に出る学校。前の年度の3月の選抜の出場校から。"""
+        prefectures = self._region_prefecture_codes(rule.get("source_region_filter", ""))
+        return [
+            school_id for school_id in self.prior_invitational_entrant_ids
+            if self.repo.schools.get(school_id, {}).get("prefecture_code") in prefectures
+        ][: int(rule.get("quota") or 0)]
+
+    def _exempt_by_invitational(self, competition_id: str) -> list[str]:
+        """この春季県大会に出ない学校。地区大会に選抜の推薦枠がある地区（九州）の県大会は、
+        その枠で地区大会に出る学校を免除する。"""
+        prefecture = self._seed_prefecture(competition_id)
+        for rules in self.regional_feeder_rules.values():
+            if not any(rule.get("source_competition_id") == competition_id for rule in rules):
+                continue
+            return [
+                school_id
+                for rule in rules if rule.get("source_type") == INVITED_SOURCE
+                for school_id in self._invited_from_region(rule)
+                if self.repo.schools[school_id].get("prefecture_code") == prefecture
+            ]
+        return []
+
     def _refresh_koshien_holds(self) -> None:
         """甲子園の結果から、秋季大会に試合を入れない日を決め直す。"""
         koshien = self._koshien()
@@ -1195,7 +1222,9 @@ class LiveSeasonDependencyRuntimeState:
                 if scheduled is None or not scheduled.is_complete:
                     return None
                 outcome = scheduled.to_competition_run().outcome
-                found.append(tuple(outcome.final_ranking_school_ids if outcome else ()))
+                ranking = tuple(outcome.final_ranking_school_ids if outcome else ())
+                # 選抜に出て県大会を免除された学校は、優勝校の次の順位として扱う（ゲームの仮の決まり）
+                found.append((*ranking[:1], *self._exempt_by_invitational(cid), *ranking[1:]))
             if found:
                 rankings[kind] = found[0] if len(found) == 1 else tuple(merge_rankings(found))
         return rankings
@@ -1338,6 +1367,9 @@ class LiveSeasonDependencyRuntimeState:
         *,
         activation_date: str,
     ) -> bool:
+        from game_core.joint_teams import without_schools
+
+        annual = without_schools(annual, set(self._exempt_by_invitational(competition_id)))
         base_annual = deepcopy(annual)
         annual = self._with_koshien_exemption(competition_id, annual)
         annual = self._with_result_seeds(competition_id, annual)
@@ -1867,24 +1899,7 @@ class LiveSeasonDependencyRuntimeState:
                 and selector
                 == "participants_from_region"
             ):
-                pref_codes = (
-                    self._region_prefecture_codes(
-                        rule.get(
-                            "source_region_filter",
-                            "",
-                        )
-                    )
-                )
-                ids = [
-                    school_id
-                    for school_id
-                    in self.prior_invitational_entrant_ids
-                    if self.repo.schools.get(
-                        school_id,
-                        {},
-                    ).get("prefecture_code")
-                    in pref_codes
-                ][:quota]
+                ids = self._invited_from_region(rule)
                 up_to_quota = True
                 notes = (
                     "prior school year invitational "
