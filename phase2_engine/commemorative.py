@@ -99,6 +99,7 @@ _CLONED = {
     "bracket_generation_policies.csv": ("competition_id", "bracket_policy_id"),
     "qualification_rules.csv": ("source_competition_id", "rule_id"),
     "season_calendar.csv": ("competition_id", "calendar_id"),
+    "summer_quarterfinal_days.csv": ("competition_id", "quarterfinal_days_id"),
 }
 MEMBERSHIPS = "school_area_memberships.csv"
 EXPANDED = frozenset((*_CLONED, MEMBERSHIPS))

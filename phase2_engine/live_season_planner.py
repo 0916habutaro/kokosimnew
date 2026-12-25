@@ -440,11 +440,19 @@ class LiveSeasonGraphPlanner:
 
     def _calendar_rows(self) -> list[dict]:
         season = self.season_catalog()
+        # 夏の地方大会の準々決勝に使う日数（game_definition.md §8）
+        quarterfinal_days = {
+            row["competition_id"]: row["quarterfinal_days"]
+            for row in self._read("summer_quarterfinal_days.csv")
+        }
         rows = [
-            shift_calendar_row(
-                row,
-                season[row["competition_id"]].shift_days,
-            )
+            {
+                **shift_calendar_row(
+                    row,
+                    season[row["competition_id"]].shift_days,
+                ),
+                "quarterfinal_days": quarterfinal_days.get(row["competition_id"], ""),
+            }
             for row in self._read(
                 "season_calendar.csv"
             )
