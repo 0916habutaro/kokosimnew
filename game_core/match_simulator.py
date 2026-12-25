@@ -4,6 +4,7 @@ import math
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from phase2_engine.randomness import rng_for
@@ -512,7 +513,7 @@ class MatchSimulator:
     ) -> tuple[tuple[str, ...], int]:
         """この試合で投げる順と、そのうち投手陣の人数。球数制限（``allowances``：
         あと何球投げられるか）があれば、残りの少ない投手は先発にせず、投げられない
-        投手は外す。後ろに野手を並べ、球数制限で投手がいなくなったときだけ使う。"""
+        投手は外す。後ろに野手を並べ、投手がいなくなったときだけ使う（球数制限・``emergency_fielder``）。"""
         staff = self._pitcher_order(team)
         ace = self.rested_ace(team, carry) if carry else None
         if ace is not None:
@@ -2049,7 +2050,10 @@ class MatchSimulator:
         tactics: CoachTactics = CoachTactics(),
         fatigue: float = 0.0,
         no_hitter: bool = False,
+        thin_staff: bool = False,
     ) -> bool:
+        """``thin_staff``：まだ投げていない投手だけでは残りの回を賄えない（``staff_pacing``）。
+        対戦打者数では代えず、失点と疲れの目安を先発並みに上げて続けさせる。"""
         if not has_next:
             return False
         usage = self.params["pitching_usage"]
@@ -2060,15 +2064,18 @@ class MatchSimulator:
         # 0は従来どおり無失点でも交代する設定。中立時にも1へ切り上げない。
         if quick_hook:
             quick_hook = max(1, quick_hook - tactics.quick_hook_reduction)
+        if thin_staff:
+            quick_hook = max(quick_hook, int(usage["staff_pacing"]["runs_allowed"]))
         if stats["runs_allowed"] >= quick_hook:
             return True
         if no_hitter:
             return False
         # 疲れ（球数・連投）が大きければ代える。監督の継投傾向の倍率を同じく掛ける
         change = self.params["fatigue"]["change"]
-        if fatigue >= float(change["starter_points" if starter else "reliever_points"]) * tactics.bf_multiplier:
+        if fatigue >= float(change["starter_points" if starter or thin_staff else "reliever_points"]
+                            ) * tactics.bf_multiplier:
             return True
-        return stats["batters_faced"] >= self._pitcher_limit(
+        return not thin_staff and stats["batters_faced"] >= self._pitcher_limit(
             pitcher,
             starter=starter,
         ) * tactics.bf_multiplier
@@ -2406,6 +2413,62 @@ class MatchSimulator:
                 out.append(pid)
             return out
 
+        pacing_rule = self.params["pitching_usage"]["staff_pacing"]
+        fielder_rule = self.params["pitching_usage"]["emergency_fielder"]
+
+        def thin_staff(school_id, *, batting=False):
+            """まだ投げていない投手だけでは、残りの回を賄えないか（``staff_pacing``）。
+
+            ``batting``：攻撃中（次に守る回から数える）。"""
+            margin = abs(team_runs[team1_id] - team_runs[team2_id])
+            last = max(regulation, inning)
+            for mercy_inning, mercy_margin in rules.mercy:
+                if margin >= mercy_margin:
+                    last = min(last, max(mercy_inning, inning))
+            outs_left = 3 * (last - inning) + ((3 if school_id == team1_id else 0) if batting else 3 - outs)
+            rows = pitcher_rows[school_id].values()
+            prior = float(pacing_rule["prior_outs"])
+            per_out = ((float(pacing_rule["batters_per_out"]) * prior
+                        + sum(int(row["batters_faced"]) for row in rows))
+                       / max(1.0, prior + sum(int(row["outs_recorded"]) for row in rows)))
+            reserve = sum(
+                float(pacing_rule["reliever_batters"])
+                + (float(player_maps[school_id][pid].stamina or 50) - 50.0)
+                * float(pacing_rule["reliever_batters_per_stamina"])
+                for pid in available_relievers(school_id))
+            return outs_left * per_out > reserve
+
+        def emergency_fielder(school_id, pitcher_id, margin):
+            """投手がいなくなったあと、今の投手に代わって投げる野手（代えないなら None）。"""
+            order, size = pitcher_orders[school_id], staff_sizes[school_id]
+            row = pitcher_rows[school_id][pitcher_id]
+            faced = int(row["batters_faced"])
+            if len(order) <= size or faced < int(self.params["pitching_usage"]["minimum_bf_before_change"]):
+                return None
+            points = fatigue_points(school_id, pitcher_id, int(row["pitches"]))
+            spent = points >= float(fielder_rule["max_fatigue_points"])
+            if abs(margin) > int(fielder_rule["close_margin"]):
+                spent = spent or (
+                    faced >= int(fielder_rule["batters"]) if pitcher_id in order[size:]
+                    else points >= float(fielder_rule["fatigue_points"])
+                    or outing_runs[pitcher_id] >= int(fielder_rule["runs_allowed"]))
+            if not spent:
+                return None
+            pitched = {pid for pid, r in pitcher_rows[school_id].items() if int(r["batters_faced"]) > 0}
+            if len(pitched.intersection(order[size:])) >= int(fielder_rule["max_fielders"]):
+                return None
+            state, players = states[school_id], player_maps[school_id]
+            minimum = int(self.params["pitching_usage"]["reliever_minimum_pitches"])
+            choices = [pid for pid in order[size:]
+                       if pid not in pitched and pid not in state.exited_player_ids
+                       and pid != state.designated_hitter_id
+                       and pid != state.player_for_position("C")
+                       and pitches_left(pid, 0) >= minimum]
+            # 控えの野手を先に（並びは肩の強い順）
+            return min(choices, key=lambda pid: (pid in state.active_player_ids,
+                                                 players[pid].primary_position == "C",
+                                                 order.index(pid)), default=None)
+
         shuffle_rule = self.params["pitcher_shuffle"]
         in_field: dict[str, str | None] = {sid: None for sid in teams}  # 守備に残した投手
         field_since: dict[str, int] = {}       # 守備に残した投手 → そのときのチームの守備のアウト数
@@ -2702,7 +2765,8 @@ class MatchSimulator:
                         if spare:
                             ease_pick = spare[-1]
                             eased_pitching.add(defense_id)
-                    if ease_pick is not None or bench_pitcher or platoon_trigger or limit_reached or self._should_change_pitcher(
+                    usual_change = partial(
+                        self._should_change_pitcher,
                         pitcher=pitcher,
                         stats={**pitcher_stat, "runs_allowed": outing_runs[pitcher_id],
                                # 守備から戻った投手は、戻ってからの対戦打者数で見る（段階F5）
@@ -2713,7 +2777,17 @@ class MatchSimulator:
                         tactics=policies[defense_id],
                         fatigue=fatigue_points(defense_id, pitcher_id, int(pitcher_stat["pitches"])),
                         no_hitter=no_hitter,
-                    ):
+                    )
+                    # 投手がもういなければ、疲れた投手・大量失点の投手を野手に代える
+                    fielder_pick = None
+                    if next_index >= staff_sizes[defense_id] and not bench_pitcher and not limit_reached:
+                        fielder_pick = emergency_fielder(
+                            defense_id, pitcher_id, team_runs[defense_id] - team_runs[offense_id])
+                    if (ease_pick is not None or fielder_pick is not None or bench_pitcher or platoon_trigger
+                            or limit_reached
+                            # 残りの回を残りの投手で賄えないときは、続けさせる
+                            or (usual_change() and (not thin_staff(defense_id)
+                                                    or usual_change(thin_staff=True)))):
                         ace = rested_aces[defense_id]
                         if (ace is not None and ace != pitcher_id and ace in staff
                                 and staff.index(ace) > next_index
@@ -2744,13 +2818,16 @@ class MatchSimulator:
                             next_index = staff.index(platoon_pick)
                         if ease_pick is not None:
                             next_index = staff.index(ease_pick)
+                        if fielder_pick is not None:
+                            next_index = staff.index(fielder_pick)
                         current_index = next_index
                         pitcher_index[defense_id] = current_index
                         incoming = staff[current_index]
                         check_new_pitcher(defense_id, incoming)
                         old_pitcher = state.current_pitcher_id
                         # 降りる投手を守備に残すか（段階F5。球数の上限・代打で入った投手の交代では残さない）
-                        fielder = None if (limit_reached or bench_pitcher or ease_pick is not None) else shuffle_fielder(
+                        fielder = None if (limit_reached or bench_pitcher or ease_pick is not None
+                                           or fielder_pick is not None) else shuffle_fielder(
                             defense_id, old_pitcher, incoming, team_runs[defense_id] - team_runs[offense_id])
                         state.relieve_pitcher(incoming, keep_in_field=fielder, moment=before_moment())
                         if fielder is not None:
@@ -2809,7 +2886,8 @@ class MatchSimulator:
                                         and scheduled == offense_state.current_pitcher_id)
                         own_pitcher = pitcher_rows[offense_id].get(scheduled) if pitcher_slot else None
                         if (scheduled not in bases
-                                and (not pitcher_slot or available_relievers(offense_id))
+                                and (not pitcher_slot or (available_relievers(offense_id)
+                                                          and not thin_staff(offense_id, batting=True)))
                                 # 無安打のまま投げている先発には代打を出さない
                                 and not (own_pitcher is not None and self._keeping_a_no_hitter(
                                     own_pitcher,
