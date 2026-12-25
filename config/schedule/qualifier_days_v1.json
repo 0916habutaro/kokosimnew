@@ -1,0 +1,7 @@
+{
+  "config_id": "qualifier_days_v1",
+  "revision": 1,
+  "description_ja": "予選（支部・地区予選、シード決め）の日割り（game_definition.md §8）。min_matches_per_day は1つの地区が1日に行う試合数の下限（1球場で行う想定）。予定日に収まるまで1ずつ増やす。day_load_slack は、連戦を避けるために1日の試合数を平均の何倍まで増やしてよいか。どちらも仮の値。",
+  "min_matches_per_day": 2,
+  "day_load_slack": 1.34
+}
