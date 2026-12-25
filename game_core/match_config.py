@@ -412,6 +412,16 @@ def validate_match_simulation_config(document: ConfigDocument) -> None:
     if not isinstance(no_hitter, dict) or not all(
             type(no_hitter.get(key)) is int and no_hitter[key] >= 0 for key in ("min_outs", "max_pitches")):
         raise ValueError("match simulation: invalid pitching_usage no_hitter")
+    for name, keys in (
+        ("staff_pacing", ("batters_per_out", "prior_outs", "reliever_batters",
+                          "reliever_batters_per_stamina", "runs_allowed")),
+        ("emergency_fielder", ("close_margin", "fatigue_points", "max_fatigue_points",
+                               "runs_allowed", "batters", "max_fielders")),
+    ):
+        rule = pitching_usage.get(name)
+        if not isinstance(rule, dict) or not all(
+                type(rule.get(key)) in (int, float) and rule[key] >= 0 for key in keys):
+            raise ValueError(f"match simulation: invalid pitching_usage {name}")
 
     by_event = (payload.get("pitch_count") or {}).get("by_event")
     if not isinstance(by_event, dict) or not by_event:
