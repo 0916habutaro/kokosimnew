@@ -441,6 +441,11 @@ def feats(tallies, *, years=None, competition_id: str = "", school_ok=None, grad
     return out
 
 
+def is_reference(feat: dict) -> bool:
+    """参考記録か：コールドで27アウトに届かなかったノーヒットノーラン・完全試合。"""
+    return feat["kind"] != CYCLE and feat.get("outs", 27) < 27
+
+
 def feat_detail(feat: dict) -> str:
     """達成の記録の内容（「4安打」「12奪三振」「8奪三振・5回コールド」「延長10回」）。"""
     if feat["kind"] == CYCLE:

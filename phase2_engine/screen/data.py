@@ -2107,19 +2107,23 @@ class GameScreenData:
              "label": player_records.FEAT_LABELS[feat["kind"]],
              "competition_id": feat["competition_id"],
              "competition_name": competition_label(feat["competition_id"]),
-             "detail": player_records.feat_detail(feat)}
+             "detail": player_records.feat_detail(feat),
+             # コールドの試合のノーヒットノーラン・完全試合は参考記録として表を分ける
+             "reference": player_records.is_reference(feat)}
             for feat in player_records.feats(tallies.values(), **scope)
         ]
         bests = []
         for kind, rows in (("strikeouts", player_records.most_strikeouts(tallies.values(), **scope)),
                            ("home_runs", player_records.most_home_runs(tallies.values(), **scope))):
             for row in rows:
+                shown = row["holders"][:int(self.config["player_records"]["holders"])]
                 bests.append({
                     "kind": kind, "school_year": row["school_year"], "season_year": row["season_year"],
                     "competition_id": row["competition_id"],
                     "competition_name": competition_label(row["competition_id"]),
                     "value": row["value"],
-                    "holders": [holder(h, row["school_year"]) for h in row["holders"]],
+                    "holders": [holder(h, row["school_year"]) for h in shown],
+                    "rest": len(row["holders"]) - len(shown),
                 })
         bests.sort(key=lambda r: (-r["school_year"], order.get(r["competition_id"], (9,))))
         result = {
@@ -2933,9 +2937,11 @@ class GameScreenData:
 
         def team(rows):
             out["total"] = len(rows)
+            shown = rows[:f["limit"]]
+            shared = ability_rankings.shared_places(r["abilities"][f["sort_key"]] for r in shown)
             return [{**school(r["school_id"]), "place": place, "national_place": national[r["school_id"]],
                      "abilities": r["abilities"]}
-                    for place, r in enumerate(rows[:f["limit"]], start=1)]
+                    for place, r in zip(shared, shown)]
 
         view = f["team_view"]
         if view == "overall":
