@@ -95,3 +95,4 @@ RFR000093,CMP000022,autumn,REG10,prefectural_result,CMP000156,44,rank_range,1,2,
 RFR000094,CMP000022,autumn,REG10,prefectural_result,CMP000158,45,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC002,P2SRC162,2026-10-05,
 RFR000095,CMP000022,autumn,REG10,prefectural_result,CMP000160,46,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC002,P2SRC162,2026-10-05,
 RFR000096,CMP000022,autumn,REG10,prefectural_result,CMP000162,47,rank_range,1,2,2,20,direct,,yes,yes,,2026,P2SRC002,P2SRC162,2026-10-05,
+RFR000097,CMP000011,spring,REG09,national_invitational_participants,CMP000001,,one_per_prefecture,,,4,10,direct,,no,no,REG09,2026,P2SRC001,,2026-12-26,県の2枠のうち1つを選抜の出場校に渡す（県大会は免除。県大会から出るのは優勝校だけになる）。2026年は香川・徳島・高知の3県。出典と、2校以上が選抜に出た県の扱いは game_definition.md §8
