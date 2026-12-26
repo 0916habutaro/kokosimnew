@@ -137,6 +137,8 @@ class ScheduledCompetitionRuntime:
     ranking_sidecars: Dict[str, object] = field(default_factory=dict, repr=False)
     # 学校ごとの試合の日（全大会・全年度で共有）。同じ日に2試合しないため。
     school_days: Dict[str, set] = field(default_factory=dict, repr=False)
+    # 準々決勝に使う日数（summer_quarterfinal_days.csv。0＝決めていない）
+    quarterfinal_days: int = 0
     # 試合を空いている日へ回したことがあるか（日程が足りなくなったときの扱い）
     spread_matches: bool = False
     # 学校 → この日まで試合を入れない（甲子園に出ている学校の秋季大会。
@@ -216,6 +218,7 @@ class ScheduledCompetitionRuntime:
                 "calendar_status",
                 "",
             ),
+            quarterfinal_days=int(calendar_row.get("quarterfinal_days") or 0),
             date_source_override=(
                 "game_projection_v1"
                 if (
@@ -376,15 +379,21 @@ class ScheduledCompetitionRuntime:
     ) -> list[str]:
         """この回戦に使う日。決勝を最後の日、準決勝をその前の日…と後ろから
         決め、早い回戦は残りの日に分ける（1日の試合数がならべく同じになるよう）。
+        準々決勝の日数が決まっている大会（夏の地方大会）は、日が足りる限りその日数にする。
         回戦の数より日が少なければ空（前から1日ずつ使う）。"""
         plan = self._round_plan(stage_code)
         if not plan or plan[0][0] != round_no or len(dates) < len(plan):
             return []
         days = [1] * len(plan)
-        for _ in range(len(dates) - len(plan)):
-            busiest = max(
-                range(len(plan)), key=lambda i: (plan[i][1] / days[i], -i),
+        shared = list(range(len(plan)))
+        if self.quarterfinal_days and len(plan) >= 3:
+            quarterfinal = len(plan) - 3
+            days[quarterfinal] = min(
+                self.quarterfinal_days, 1 + len(dates) - len(plan),
             )
+            shared.remove(quarterfinal)
+        for _ in range(len(dates) - sum(days)):
+            busiest = max(shared, key=lambda i: (plan[i][1] / days[i], -i))
             days[busiest] += 1
         return dates[: days[0]]
 
