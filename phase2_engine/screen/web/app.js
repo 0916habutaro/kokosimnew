@@ -845,10 +845,10 @@ function featTables(data) {
   const reference = data.feats.filter((r) => r.reference);
   return `<div class="panel"><h3>ノーヒットノーラン・完全試合・サイクル安打</h3>
       ${table(head, featRows(data.feats.filter((r) => !r.reference)), "まだ達成した選手はいません")}</div>
-    <div class="panel"><h3>1試合の最多奪三振（大会ごと）</h3>${table(["年度", "大会", "奪三振", "選手"], best(data.strikeouts, ""), "記録がありません")}</div>
-    <div class="panel"><h3>1大会の最多本塁打（大会ごと）</h3>${table(["年度", "大会", "本塁打", "選手"], best(data.home_runs, "本"), "記録がありません")}</div>
     ${reference.length ? `<div class="panel"><details class="feat-references"><summary><b>参考記録：コールドの試合のノーヒットノーラン・完全試合（${reference.length}件）</b></summary>
-      ${table(head, featRows(reference), "")}</details></div>` : ""}`;
+      ${table(head, featRows(reference), "")}</details></div>` : ""}
+    <div class="panel"><h3>1試合の最多奪三振（大会ごと）</h3>${table(["年度", "大会", "奪三振", "選手"], best(data.strikeouts, ""), "記録がありません")}</div>
+    <div class="panel"><h3>1大会の最多本塁打（大会ごと）</h3>${table(["年度", "大会", "本塁打", "選手"], best(data.home_runs, "本"), "記録がありません")}</div>`;
 }
 
 async function renderPlayerRecords(content) {
