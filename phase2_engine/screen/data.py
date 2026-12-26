@@ -2051,9 +2051,12 @@ class GameScreenData:
         if f.get("competition_id") not in {c["competition_id"] for c in options}:
             f["competition_id"] = ""
         cid = f["competition_id"]
-        rule = player_records.rule_for(rule, cid)
+        # 学年で絞った通算は、選手ごとに1年度分の記録なので、1年度の規定
+        rule = player_records.rule_for(rule, cid, career=chosen is None and grade is None)
         scope = {"years": chosen, "competition_id": cid, "school_ok": place, "grade": grade}
-        merged = player_records.merge(tallies.values(), **scope)
+        merged = player_records.merge(
+            tallies.values(), **scope,
+            retired=lambda c: player_records.after_retirement(competitions.get(c, {})))
         lookup = self._roster_lookup()
 
         def person(school_id, player_id, years_of):

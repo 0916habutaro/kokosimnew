@@ -24,6 +24,7 @@ from __future__ import annotations
 from datetime import date
 import heapq
 import json
+from typing import Mapping
 import zlib
 
 from .match_summary import pitchers_of_record
@@ -263,21 +264,31 @@ def _parse(key: str) -> tuple[int, str, str, str]:
     return int(year), cid, school, player
 
 
-def merge(tallies, *, years=None, competition_id: str = "", school_ok=None, grade=None) -> dict:
+def after_retirement(competition: Mapping) -> bool:
+    """3年生が引退したあと（夏の大会のあと）の大会か：秋の大会と、翌年3月の選抜。"""
+    return (competition.get("season_segment") == "autumn"
+            or competition.get("competition_type") == "national_invitational")
+
+
+def merge(tallies, *, years=None, competition_id: str = "", school_ok=None, grade=None,
+          retired=None) -> dict:
     """集計を絞り込んで選手ごとに足す。
 
     ``years`` は入れる年度の集まり（None ならすべて＝通算）、``competition_id`` が空なら
     すべての公式戦、``school_ok(学校ID)`` が偽の学校は入れない。``grade`` があれば、その学年の
-    年度の記録だけを足す（通算なら「3年生のときの記録」の合計）。
+    年度の記録だけを足す（通算なら「3年生のときの記録」の合計）。``retired(大会ID)`` は
+    3年生が引退したあとの大会か（``after_retirement``）。
 
     戻り値：``batters``・``pitchers`` は（学校ID, 選手ID）→ 項目 → 合計（``team_games`` は
     その選手の学校の、同じ絞り込みでの試合数。学年で絞ったときは、その選手がその学年だった
-    年度のチームの試合数）。``years_of`` は（学校ID, 選手ID）→ 記録のある年度の集まり。"""
+    年度のチームの試合数。3年生だった年度は、引退したあとの大会の試合を入れない）。``years_of`` は（学校ID, 選手ID）→ 記録のある年度の集まり。"""
     def wanted(year, cid, school):
         return ((years is None or year in years) and (not competition_id or cid == competition_id)
                 and (school_ok is None or school_ok(school)))
 
     teams: dict[tuple, int] = {}  # (学校, 年度) → 試合数
+    late: dict[tuple, int] = {}  # そのうち、3年生が引退したあとの大会の試合数
+    third_years: set[tuple] = set()  # (選手, 3年生だった年度)
     batters: dict[tuple, dict] = {}
     pitchers: dict[tuple, dict] = {}
     years_of: dict[tuple, set] = {}
@@ -286,12 +297,17 @@ def merge(tallies, *, years=None, competition_id: str = "", school_ok=None, grad
         for year, cid, school, games in parsed["teams"]:
             if wanted(year, cid, school):
                 teams[(school, year)] = teams.get((school, year), 0) + games
+                if retired is not None and retired(cid):
+                    late[(school, year)] = late.get((school, year), 0) + games
         for kind, out in (("batters", batters), ("pitchers", pitchers)):
             for year, cid, school, player, values in parsed[kind]:
                 if not wanted(year, cid, school):
                     continue
-                if grade is not None and tally.grades.get(_key(year, player)) != grade:
+                own_grade = tally.grades.get(_key(year, player))
+                if grade is not None and own_grade != grade:
                     continue
+                if own_grade == 3:
+                    third_years.add((player, year))
                 ident = (school, player)
                 total = out.get(ident)
                 if total is None:
@@ -300,11 +316,16 @@ def merge(tallies, *, years=None, competition_id: str = "", school_ok=None, grad
                     for i, value in enumerate(values):
                         total[i] += value
                 years_of.setdefault(ident, set()).add(year)
+    def team_games(school, player) -> int:
+        return sum(
+            teams.get((school, year), 0)
+            - (late.get((school, year), 0) if (player, year) in third_years else 0)
+            for year in years_of[school, player])
+
     named = {}
     for kind, out, names in (("batters", batters, BATTING), ("pitchers", pitchers, PITCHING)):
         named[kind] = {
-            ident: {**dict(zip(names, values)),
-                    "team_games": sum(teams.get((ident[0], year), 0) for year in years_of[ident])}
+            ident: {**dict(zip(names, values)), "team_games": team_games(*ident)}
             for ident, values in out.items()
         }
     return {**named, "years_of": years_of}
@@ -322,9 +343,17 @@ def qualifies(total: dict, kind: str, rule: dict) -> bool:
     return total["outs_recorded"] > 0 and total["outs_recorded"] >= need
 
 
-def rule_for(config: dict, competition_id: str = "") -> dict:
-    """規定（``player_records`` の設定）。最低の打席・投球回は、1つの大会と、年度・通算で違う。"""
-    return {**config, "minimum": config["minimum"]["competition" if competition_id else "all"]}
+def rule_for(config: dict, competition_id: str = "", *, career: bool = False) -> dict:
+    """規定（``player_records`` の設定）。最低の打席・投球回は、1つの大会・1年度・通算（``career``）で違う。
+
+    通算は最低の打席・投球回だけで決める（1年生で少しだけ出た年度のチームの試合数まで
+    足すと、早くから出ていた選手ほど外れるため）。"""
+    if competition_id:
+        return {**config, "minimum": config["minimum"]["competition"]}
+    if career:
+        return {**config, "minimum": config["minimum"]["career"],
+                "plate_appearances_per_team_game": 0, "innings_per_team_game": 0}
+    return {**config, "minimum": config["minimum"]["year"]}
 
 
 def category_value(key: str, total: dict):

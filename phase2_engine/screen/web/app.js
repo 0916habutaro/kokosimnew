@@ -847,6 +847,12 @@ function featTables(data) {
     <div class="panel"><h3>1大会の最多本塁打（大会ごと）</h3>${table(["年度", "大会", "本塁打", "選手"], best(data.home_runs, "本"), "記録がありません")}</div>`;
 }
 
+// 打率・防御率に出す選手の条件。通算は最低の打席・投球回だけ（チームの試合数は使わない）
+function qualifyNote(rule) {
+  const perGame = (n, unit) => (n ? `でチームの試合数×${n}${unit}以上` : "");
+  return `打率は${rule.minimum.plate_appearances}打席以上${perGame(rule.plate_appearances, "打席")}、防御率は${rule.minimum.innings}回以上${perGame(rule.innings, "回")}の選手だけです。${rule.plate_appearances ? "3年生のチームの試合数は、引退する夏の大会までを数えます。" : ""}`;
+}
+
 async function renderPlayerRecords(content) {
   const requested = JSON.stringify(state.recordsPlayers);
   const data = await call("records_players", state.recordsPlayers);
@@ -878,7 +884,7 @@ async function renderPlayerRecords(content) {
       <button class="chip ${view === "feats" ? "on" : ""}" data-rp-view="feats">達成の記録</button></div>
     </div>
     <div class="scroll">
-      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。打率は${rule.minimum.plate_appearances}打席以上でチームの試合数×${rule.plate_appearances}打席以上、防御率は${rule.minimum.innings}回以上でチームの試合数×${rule.innings}回以上の選手だけです。${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
+      ${view === "leaders" ? `<p class="muted record-note">各部門${rule.leaders}位まで。${qualifyNote(rule)}${f.grade ? "学年は、その学年だった年度の記録です。" : ""}</p>
         <h3 class="record-group">打撃</h3><div class="leaders-grid">${batting}</div>
         <h3 class="record-group">投手</h3><div class="leaders-grid">${pitching}</div>
         ${data.undecided ? `<p class="muted record-note">勝利投手を決められなかった試合が${data.undecided}試合あります（勝利に数えていません）。</p>` : ""}`
