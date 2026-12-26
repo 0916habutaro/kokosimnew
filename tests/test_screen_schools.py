@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from phase2_engine import DataRepository, LiveGameService
+from phase2_engine.competition_records import ADVANCED, IN_PRELIMS
 from phase2_engine.screen.data import GameScreenData, load_screen_config
 from phase2_engine.screen.koshien_records import (
     combined as koshien_combined,
@@ -75,6 +76,15 @@ class RecordTests(unittest.TestCase):
                             lambda cid, name: "夏の甲子園", {"C1"})
         self.assertEqual("決勝進出（勝ち残り）", live["A"][0]["finish"])
         self.assertEqual("ベスト4", live["B"][0]["finish"])
+        # 本大会の試合をまだしていない学校は、本大会進出・予選の途中・予選敗退を分ける
+        early = [r for r in rows if not r["main"]]
+        waiting = year_results(early, competitions, {}, lambda cid, name: "夏の甲子園", {"C1"},
+                               {"C1": {"A": ADVANCED}})
+        self.assertEqual(["本大会進出", "予選敗退"], [waiting[s][0]["finish"] for s in "AE"])
+        self.assertGreater(waiting["A"][0]["score"], waiting["E"][0]["score"])
+        playing = year_results(early, competitions, {}, lambda cid, name: "夏の甲子園", {"C1"},
+                               {"C1": {"E": IN_PRELIMS}})
+        self.assertEqual("予選の途中", playing["E"][0]["finish"])
         self.assertEqual("夏の甲子園 優勝", best_result(results["A"])["label"])
         koshien = koshien_summary({2026: results["A"], 2027: results["D"]})
         self.assertEqual(2, koshien["summer"]["appearances"])

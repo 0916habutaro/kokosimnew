@@ -609,10 +609,10 @@ function csvParts(el) {
   return parts.join(" ");
 }
 
-// 成績の札（優勝は金、準優勝は銀、ベスト4と勝ち残りは緑）
+// 成績の札（優勝は金、準優勝は銀、ベスト4と、まだ残っている学校は緑）
 const FINISH_CLASS = { "優勝": "b-top", "準優勝": "b-silver", "ベスト4": "b-mid" };
 function finishBadge(finish, label = finish) {
-  return finish ? `<span class="badge ${FINISH_CLASS[finish] || (/勝ち残り/.test(finish) ? "active" : "")}">${esc(label)}</span>` : "";
+  return finish ? `<span class="badge ${FINISH_CLASS[finish] || (/勝ち残り|本大会進出|予選の途中/.test(finish) ? "active" : "")}">${esc(label)}</span>` : "";
 }
 // 大会の状態の札（大会の一覧と同じ色）
 const RECORD_STATUS_CLASS = { "完了": "completed", "進行中": "active" };
