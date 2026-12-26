@@ -57,7 +57,7 @@ class QualifyTests(unittest.TestCase):
         self.assertFalse(pr.qualifies(total(team_games=0), "batting", RULE))
 
     def test_minimum_keeps_out_players_with_only_a_few_chances(self):
-        config = {**RULE, "minimum": {"all": {"plate_appearances": 20, "innings": 20},
+        config = {**RULE, "minimum": {"year": {"plate_appearances": 20, "innings": 20},
                                       "competition": {"plate_appearances": 10, "innings": 9}}}
         year, cup = pr.rule_for(config), pr.rule_for(config, "FAKE-CUP")
         for rule, appearances, outs in ((year, 20, 60), (cup, 10, 27)):
@@ -68,6 +68,14 @@ class QualifyTests(unittest.TestCase):
         # 試合の多いチームは、今までどおりチームの試合数×係数
         self.assertFalse(pr.qualifies(total(plate_appearances=30, team_games=10), "batting", year))
         self.assertTrue(pr.qualifies(total(plate_appearances=31, team_games=10), "batting", year))
+
+    def test_career_uses_only_the_minimum(self):
+        # 通算：チームの試合数（1年生で少しだけ出た年度の分も入る）では外れない
+        rule = pr.rule_for({**RULE, "minimum": {"career": {"plate_appearances": 30, "innings": 30}}}, career=True)
+        self.assertFalse(pr.qualifies(total(plate_appearances=29, team_games=1), "batting", rule))
+        self.assertTrue(pr.qualifies(total(plate_appearances=30, team_games=60), "batting", rule))
+        self.assertFalse(pr.qualifies(total(outs_recorded=89, team_games=1), "pitching", rule))
+        self.assertTrue(pr.qualifies(total(outs_recorded=90, team_games=60), "pitching", rule))
 
 
 class LeaderTests(unittest.TestCase):
@@ -242,6 +250,20 @@ class FeatTests(unittest.TestCase):
         self.assertEqual(3, pr.merge(both, years={2030})["batters"][("S-A", "x")]["hits"])
         self.assertEqual(3, pr.merge(both, grade=3)["batters"][("S-A", "x")]["hits"])
         self.assertNotIn(("S-B", "y"), pr.merge(both, school_ok=lambda s: s == "S-A")["batters"])
+
+    def test_third_years_do_not_carry_the_games_after_retirement(self):
+        grades = {"x": 3, "y": 2}
+        member = lambda year, school, player, cid: (school, grades[player])
+        tally = pr.PlayerTally(year=2030)
+        tally.add("SUMMER", "M1", game(batters=[batter("S-A", "x", plate_appearances=4),
+                                                batter("S-A", "y", plate_appearances=4)]), member)
+        for match_id, cid in (("M2", "AUTUMN"), ("M3", "AUTUMN"), ("M4", "INVITED")):
+            tally.add(cid, match_id, game(batters=[batter("S-A", "y", plate_appearances=4)], day="2030-09-20"), member)
+        competitions = {"SUMMER": {"season_segment": "summer"}, "AUTUMN": {"season_segment": "autumn"},
+                        "INVITED": {"season_segment": "spring", "competition_type": "national_invitational"}}
+        merged = pr.merge([tally], retired=lambda cid: pr.after_retirement(competitions[cid]))["batters"]
+        self.assertEqual(1, merged["S-A", "x"]["team_games"])
+        self.assertEqual(4, merged["S-A", "y"]["team_games"])
 
 
 class FilterTests(unittest.TestCase):
