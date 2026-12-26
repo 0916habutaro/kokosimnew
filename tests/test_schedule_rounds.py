@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date
 from pathlib import Path
 import tempfile
 import unittest
 
 from phase2_engine import DataRepository, LiveGameService
-from phase2_engine.competition_schedule_runtime import _long_leagues_by_round
 from phase2_engine.main_tournament import BYE_LAYOUT_PAIRED, generate_main_slots
 from phase2_engine.national_day_plan import draw_separation, load_plans, match_dates, round_number
+from phase2_engine.qualifier_day_plan import Wave, choose_days, plan_area, split_rounds
 from phase2_engine.tournament_runtime import MainTournamentRuntimeState
 
 
@@ -77,36 +78,56 @@ class RedrawTests(unittest.TestCase):
         self.assertTrue(runtime.champion_school_id)
 
 
-class LongLeagueTests(unittest.TestCase):
-    """日程の日より節の多い総当たりは、節の順に並べて入りきらない試合を最後の節だけにする。"""
+class QualifierDayTests(unittest.TestCase):
+    """予選は地区ごとに、残りの回戦を予定日全体に分けて入れる。"""
 
     @staticmethod
-    def league(teams, prefix="", group="G"):
-        pairs = [(a, b) for i, a in enumerate(teams) for b in teams[i + 1:]]
-        return [{"match_id": f"{prefix}{no:03d}", "phase_code": "RR", "group_id": group, "team1": a, "team2": b}
-                for no, (a, b) in enumerate(pairs, start=1)]
+    def league(teams, group="G"):
+        return [{"match_id": f"{a}-{b}", "group_id": group, "team1": a, "team2": b}
+                for i, a in enumerate(teams) for b in teams[i + 1:]]
 
-    def test_each_round_uses_every_team_once(self):
-        for count, rounds in ((9, 9), (10, 9)):
+    def test_each_league_round_uses_every_team_once(self):
+        for count, rounds in ((4, 3), (9, 9), (10, 9)):
             rows = self.league([f"T{i}" for i in range(count)])
-            ordered = _long_leagues_by_round(rows, rounds - 1)
-            self.assertEqual(sorted(r["match_id"] for r in rows), sorted(r["match_id"] for r in ordered))
-            size = count // 2
-            for start in range(0, len(ordered), size):
-                teams = [r[side] for r in ordered[start:start + size] for side in ("team1", "team2")]
-                self.assertEqual(2 * size, len(set(teams)))
+            knockout = [{"match_id": "K", "group_id": "G", "team1": "X", "team2": "Y"}]
+            league, single = split_rounds([*rows, *knockout])
+            self.assertEqual([knockout], single)
+            self.assertEqual(rounds, len(league))
+            self.assertEqual(sorted(r["match_id"] for r in rows),
+                             sorted(r["match_id"] for members in league for r in members))
+            for members in league:
+                teams = [r[side] for r in members for side in ("team1", "team2")]
+                self.assertEqual(count // 2 * 2, len(set(teams)))
 
-    def test_leagues_that_fit_and_other_rows_keep_their_order(self):
-        teams = [f"T{i}" for i in range(9)]
-        rows = self.league(teams)
-        self.assertEqual(rows, _long_leagues_by_round(rows, 9))
-        # 同じ group の別の組と、総当たりでない試合は動かない
-        small = self.league(["S1", "S2", "S3"], prefix="S")
-        knockout = [{"match_id": "K", "phase_code": "KO", "group_id": "G", "team1": "T0", "team2": "T1"}]
-        mixed = _long_leagues_by_round([*knockout, *rows, *small], 8)
-        self.assertEqual(knockout, mixed[:1])
-        self.assertEqual(small, mixed[-3:])
-        self.assertNotEqual(rows, mixed[1:-3])
+    def test_rounds_are_spread_over_the_whole_schedule(self):
+        dates = [f"2030-09-{day:02d}" for day in range(1, 15)]
+        big = plan_area([Wave(32, 1), Wave(16, 1), Wave(8, 1)], dates, min_per_day=2, position=0)
+        self.assertEqual([8, 4, 2], [len(days) for days in big])
+        self.assertEqual(dates, [day for days in big for day in days])
+        # 小さい地区は1日2試合ずつ。1日で終わる回戦の前後は1日空け、始まりは地区ごとにずらす
+        small = [Wave(4, 1), Wave(2, 1), Wave(1, 1)]
+        first = plan_area(small, dates, min_per_day=2, position=0)
+        self.assertEqual([dates[:2], [dates[3]], [dates[5]]], first)
+        last = plan_area(small, dates, min_per_day=2, position=1)
+        self.assertEqual([dates[8:10], [dates[11]], [dates[13]]], last)
+        # 予定日が足りなければ、入るところまで
+        self.assertEqual([[dates[0]], [dates[1]], []],
+                         plan_area(small, dates[:2], min_per_day=2, position=0))
+
+    def test_days_avoid_other_games_and_consecutive_games(self):
+        days = [f"2030-09-{day:02d}" for day in range(1, 6)]
+        league = split_rounds(self.league(["A", "B", "C", "D"]))[0]
+        busy = {}
+        chosen = choose_days(league, days, target=0, load={}, limit=9, busy=lambda t: busy.get(t, set()))
+        self.assertEqual([days[0], days[2], days[4]], chosen)
+        busy = {"A": {days[2]}}
+        chosen = choose_days(league, days, target=0, load={}, limit=9, busy=lambda t: busy.get(t, set()))
+        self.assertNotIn(days[2], chosen)
+        self.assertEqual(3, len(set(chosen) - {""}))
+        single = [[{"match_id": "K", "team1": "A", "team2": "B"}]]
+        # 前の日・次の日に試合があれば、中1日になるいちばん近い日
+        self.assertEqual([days[0]], choose_days(
+            single, days, target=1, load={}, limit=9, busy=lambda t: {days[2]} if t == "A" else set()))
 
 
 class DayPlanTests(unittest.TestCase):
@@ -220,6 +241,33 @@ class RoundDateTests(unittest.TestCase):
                 self.assertLess(max(rounds[round_no]), min(rounds[round_no + 1]), cid)
             checked += 1
         self.assertEqual(49, checked)
+
+    def test_qualifiers_use_the_whole_schedule(self):
+        checked = pairs = next_day = 0
+        for cid, scheduled in self.season.competitions.items():
+            for stage, dates in scheduled.stage_date_lists.items():
+                if not dates or dates[-1] > "2026-08-31":
+                    continue
+                played: dict[str, list[str]] = {}
+                used = set()
+                for match in scheduled.matches.values():
+                    if match.stage_code == stage:
+                        used.add(match.match_date)
+                        for team in (match.team1_id, match.team2_id):
+                            played.setdefault(team, []).append(match.match_date)
+                if not used:
+                    continue
+                checked += 1
+                # 予定の最後の日まで使い、初日に詰め込まない
+                self.assertGreaterEqual(max(used), dates[-1], (cid, stage))
+                for days in played.values():
+                    days.sort()
+                    self.assertEqual(len(days), len(set(days)), (cid, stage))
+                    gaps = [date.fromisoformat(b) - date.fromisoformat(a) for a, b in zip(days, days[1:])]
+                    pairs += len(gaps)
+                    next_day += sum(gap.days == 1 for gap in gaps)
+        self.assertGreater(checked, 20)
+        self.assertLess(next_day / pairs, 0.35)
 
     def test_koshien_teams_play_autumn_games_after_elimination(self):
         koshien = self._koshien()

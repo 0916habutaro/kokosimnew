@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, timedelta
+from math import ceil
 from typing import Dict, Iterable, List, Mapping, Sequence
 
 from .models import CompetitionRun, MatchResolution
 from .national_day_plan import match_dates, plan_for
+from .qualifier_day_plan import (
+    area_of, area_waves, by_area, choose_days, load_config, plan_areas, split_rounds,
+)
 from .repository import DataRepository
 
 
@@ -58,52 +62,6 @@ def _calendar_dates(calendar_row: Mapping[str, str]) -> list[str]:
         (start + timedelta(days=offset)).isoformat()
         for offset in range((end - start).days + 1)
     ]
-
-
-def _long_leagues_by_round(
-    rows: Sequence[Mapping[str, object]], day_count: int,
-) -> list[Mapping[str, object]]:
-    """日程の日（``day_count`` 日）より節の多い総当たりの組だけ、試合を節の順に並べ替える。
-
-    試合番号の順（1校目の全試合 → 2校目の…）に空いた日へ入れると、最後の学校の試合が余る。
-    1節は全校が1試合ずつ（奇数なら1校休み）なので、節の順なら入りきらないのは最後の節だけになる。
-    組の試合の位置（ほかの組との前後）は変えない。"""
-    groups: dict[tuple, list[int]] = {}
-    for index, row in enumerate(rows):
-        key = (str(row.get("phase_code") or ""), str(row.get("group_id") or ""))
-        groups.setdefault(key, []).append(index)
-    out = list(rows)
-    for indexes in groups.values():
-        # 同じ group の中の別々の組（P01・P02 …）は、対戦のつながりで分ける
-        pools: list[tuple[set, list[int]]] = []
-        for index in indexes:
-            teams = {str(rows[index].get("team1") or ""), str(rows[index].get("team2") or "")}
-            joined = [pool for pool in pools if pool[0] & teams]
-            members = [i for pool in joined for i in pool[1]] + [index]
-            pools = [pool for pool in pools if pool not in joined]
-            pools.append((teams.union(*(pool[0] for pool in joined)), sorted(members)))
-        for teams, members in pools:
-            count = len(teams)
-            rounds = count - 1 if count % 2 == 0 else count
-            pairs = {
-                frozenset((str(rows[i].get("team1") or ""), str(rows[i].get("team2") or ""))): i
-                for i in members
-            }
-            if (rounds <= day_count or "" in teams
-                    or not len(pairs) == len(members) == count * (count - 1) // 2):
-                continue
-            order: list[int] = []
-            circle: list[str | None] = sorted(teams) + ([None] if count % 2 else [])
-            for _ in range(rounds):
-                order += sorted(
-                    pairs[frozenset((a, b))]
-                    for a, b in zip(circle, reversed(circle[len(circle) // 2:]))
-                    if a is not None and b is not None
-                )
-                circle = [circle[0], circle[-1], *circle[1:-1]]
-            for place, index in zip(members, order):
-                out[place] = rows[index]
-    return out
 
 
 @dataclass
@@ -188,6 +146,11 @@ class ScheduledCompetitionRuntime:
     # 全国大会：試合ID → 計画の試合日（config/schedule/national_day_plans_v1.json）。
     # あれば回戦の終わりを待たず、対戦が決まった試合から計画の日に入れる
     match_plan: Dict[str, str] = field(default_factory=dict)
+    # 予選：段階 → 地区 → 回戦ごとの試合日（config/schedule/qualifier_days_v1.json）。
+    # 地区ごとに、その回戦が終わったら次の回戦をこの日に入れる
+    area_plans: Dict[str, Dict[str, List[List[str]]]] = field(default_factory=dict)
+    # 地区の次の回戦を最後に確かめた試合日（同じ日のうちは確かめ直さない）
+    areas_checked_on: str | None = None
     # 連合チーム：代表校 → 構成校（この大会）。学校ごとの試合の日・甲子園の予定は
     # 構成校それぞれで確かめて記録する（同じ選手が同じ日に2試合しないように）
     team_members: Dict[str, tuple] = field(default_factory=dict)
@@ -502,7 +465,10 @@ class ScheduledCompetitionRuntime:
         if self.match_plan:
             return self._schedule_planned()
         pending = self._pending_records()
-        if pending:
+        played_through = self.processed_dates[-1] if self.processed_dates else ""
+        if pending and (
+            pending[0].stage_code == "MAIN" or self.areas_checked_on == played_through
+        ):
             return pending
 
         ready = sorted(
@@ -511,6 +477,10 @@ class ScheduledCompetitionRuntime:
             ),
             key=self._row_sort_key,
         )
+        if ready and str(ready[0].get("stage_code") or "") != "MAIN":
+            self.areas_checked_on = played_through
+            self._schedule_areas(ready, pending, played_through)
+            return self._pending_records()
         if not ready:
             self.calendar_gap_match_ids = []
             return []
@@ -562,11 +532,9 @@ class ScheduledCompetitionRuntime:
                 stage_code, int(stage_rows[0].get("round_no") or 0), dates,
             )
             # 同じ学校が同じ日に2試合しないよう、両校とも空いている最初の日に
-            # 入れる（総当たりの組・ほかの大会）。空いた日がなければ最初の日。
+            # 入れる（ほかの大会と重なるとき）。空いた日がなければ最初の日。
             chosen = []
             used_dates = self._used_dates()
-            if not round_dates:
-                stage_rows = _long_leagues_by_round(stage_rows, len(dates))
             for index, row in enumerate(stage_rows):
                 match_id = str(row["match_id"])
                 if match_id in self.matches:
@@ -626,14 +594,7 @@ class ScheduledCompetitionRuntime:
                             if day not in used_dates
                         ] or [(date.fromisoformat(hold) + timedelta(days=1)).isoformat()]
                     candidates = later
-                target = self._first_free_day(teams, candidates)
-                if target is None and not round_dates:
-                    # 日程の日も予備日もふさがっている（日程の日より節の多い総当たりなど）：
-                    # 日程の最後の日のあと、次の段階が始まる前の空き日
-                    target = self._first_free_day(
-                        teams, self._reserve_dates(stage_code, max([*candidates, *dates])),
-                    )
-                target = target or candidates[0]
+                target = self._first_free_day(teams, candidates) or candidates[0]
                 if target not in (round_dates or dates[:1]):
                     self.spread_matches = True
                 for school in self._schools(teams):
@@ -652,6 +613,101 @@ class ScheduledCompetitionRuntime:
             unresolved_gap
         )
         return assigned
+
+    def _schedule_areas(
+        self,
+        ready: Sequence[Mapping[str, object]],
+        pending: Sequence[ScheduledRuntimeMatch],
+        played_through: str,
+    ) -> None:
+        """予選：前の回戦が終わった地区の次の回戦を、地区の日割り（``area_plans``）に入れる。"""
+        stage_code = str(ready[0].get("stage_code") or "")
+        pool = [
+            day for day in self.stage_date_lists.get(stage_code, self.calendar_dates)
+            if day > played_through
+        ]
+        config = load_config(self.repo.data_dir)
+        if stage_code not in self.area_plans:
+            waves = area_waves(
+                self.runtime, self.repo, stage_code, self._frontier_ready_rows,
+            )
+            needed = max(sum(wave.rounds for wave in items) for items in waves.values())
+            # 節の多い総当たりなどで予定日が足りなければ、次の段階の前の空き日を足す
+            extra = self._reserve_dates(stage_code, pool[-1]) if pool else []
+            extra = extra[: max(0, needed - len(pool))]
+            self.area_plans[stage_code] = plan_areas(
+                waves, pool + extra, min_per_day=config["min_matches_per_day"],
+            )
+        plans = self.area_plans[stage_code]
+        busy_areas = {area_of(match.group_id) for match in pending}
+        source = self.date_source_override or (
+            "stage_date_list" if stage_code in self.stage_date_lists else "runtime_wave_v1"
+        )
+        after = played_through or (pool[0] if pool else "")
+        spare = [day for day in self._reserve_dates(stage_code, after) if day not in pool] if after else []
+        gap: list[str] = []
+        for area, rows in by_area(ready).items():
+            if area in busy_areas:
+                continue
+            plan = plans.get(area, [])
+            days = [day for day in (plan[0] if plan else []) if day > played_through]
+            until = next((later[0] for later in plan[1:] if later), "9999")
+            # 計画の日がふさがっているとき・計画にない回戦（同率の決定戦など）に使う日：
+            # 次の回戦までの予定日、次の回戦までの空き日、残りの日の順
+            others = sorted(
+                (day for day in [*pool, *spare] if day not in days),
+                key=lambda day: (day >= until, day in spare, day),
+            )
+            pools = split_rounds(rows)
+            days = days or others[: max(len(rounds) for rounds in pools)]
+            if not days:
+                gap.extend(str(row["match_id"]) for row in rows)
+                continue
+            del plan[:1]
+            load: dict[str, int] = {}
+            limit = ceil(config["day_load_slack"] * len(rows) / len(days))
+            for index, rounds in enumerate(pools):
+                chosen = choose_days(
+                    rounds, days, target=index * len(days) // len(pools),
+                    load=load, limit=limit, busy=self._team_days,
+                )
+                for members, day in zip(rounds, chosen):
+                    for row in members:
+                        self._place(row, day, [*days, *others], source, load)
+        self.calendar_gap_match_ids = sorted(gap)
+
+    def _team_days(self, team: str) -> set[str]:
+        """その学校（連合なら構成校のどれか）に試合のある日。"""
+        return set().union(*(
+            self.school_days.get(school, ()) for school in self._schools((team,))
+        ))
+
+    def _place(
+        self, row: Mapping[str, object], day: str, candidates: Sequence[str],
+        source: str, load: dict[str, int],
+    ) -> None:
+        """試合を ``day`` に入れる。空か、学校の都合がつかなければ ``candidates`` の空いた日。"""
+        match_id = str(row["match_id"])
+        if match_id in self.matches:
+            raise ValueError(f"duplicate scheduled runtime match: {match_id}")
+        teams = [team for team in (str(row.get("team1") or ""), str(row.get("team2") or "")) if team]
+        schools = self._schools(teams)
+        # 甲子園に出ている学校は、敗退した日の翌日より後にする
+        hold = max(
+            (self.school_holds.get(school, "") for school in schools), default="",
+        ) if self.respect_holds else ""
+        target = (
+            self._first_free_day(teams, [value for value in (day, *candidates) if value and value > hold])
+            or self._first_free_day(teams, self._reserve_dates(
+                str(row.get("stage_code") or ""), max(hold, *candidates),
+            ))
+            or day or candidates[0]
+        )
+        for school in schools:
+            self.school_days.setdefault(school, set()).add(target)
+        self.matches[match_id] = self._record_from_ready_row(row, target, source)
+        load[target] = load.get(target, 0) + 1
+        self.last_scheduled_date = max(self.last_scheduled_date, target)
 
     def _hold_planned_days(self) -> None:
         """計画の日を、その試合に出る可能性のある学校の予定に先に入れる。
