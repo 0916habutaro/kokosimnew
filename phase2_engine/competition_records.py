@@ -15,6 +15,11 @@ CATEGORIES = {
 }
 NATIONAL = frozenset(('spring_koshien', 'summer_koshien'))
 BYE_SOURCES = frozenset(('bye', 'walkover', 'forfeit'))
+# 大会の途中の、本大会の試合をまだしていない学校の状況（``prelim_standings``）
+ADVANCED = '本大会進出'
+IN_PRELIMS = '予選の途中'
+# 負けたらその場で敗退の方式（組の中の代表決定のトーナメントだけ）
+SINGLE_ELIMINATION = 'FMT001'
 
 
 def commanding_coach_id(book, school_id, day, through):
@@ -36,6 +41,37 @@ def coach_credits(row, book, today):
 def main_runtime(scheduled) -> MainTournamentRuntimeState | None:
     runtime = scheduled.runtime
     return runtime if isinstance(runtime, MainTournamentRuntimeState) else getattr(runtime, 'main_runtime', None)
+
+
+def prelim_standings(scheduled) -> dict[str, str]:
+    """終わっていない大会で、本大会の試合をまだしていない学校の状況（学校ID → ``ADVANCED``・``IN_PRELIMS``）。
+
+    どちらにも入らない学校は予選で敗退している。敗者復活や順位決定のある方式は、負けても次の
+    試合が組まれることがあるので、その組が終わるまで ``IN_PRELIMS``。シード決めの大会のある県は、
+    本大会ができるまで全校を ``IN_PRELIMS`` にする（負けた学校も本大会か、その前の予選に出る）。"""
+    runtime = scheduled.runtime
+    runtime = getattr(runtime, 'qualifier_runtime', None) or runtime
+    main = main_runtime(scheduled) or getattr(runtime, 'main_runtime', None)
+    if main is not None:
+        return dict.fromkeys(main.entrant_school_ids, ADVANCED)
+    groups = getattr(runtime, 'qualifier_groups', None)
+    if groups is None:
+        return dict.fromkeys(getattr(runtime, 'entrant_school_ids', ()), IN_PRELIMS)
+    out = {team: IN_PRELIMS for match in scheduled.matches.values() if match.status != 'completed'
+           for team in (match.team1_id, match.team2_id) if team}
+    for group in groups:
+        if group.is_complete:
+            out.update(dict.fromkeys(group.output_school_ids(), ADVANCED))
+        elif group.format_model_id == SINGLE_ELIMINATION:
+            # 次の相手が決まっていない学校の試合は、まだ ``matches`` にない
+            for block in group.forest.block_runtimes:
+                lost = {school for schools in block.eliminated_by_round.values() for school in schools}
+                state = ADVANCED if block.is_complete else IN_PRELIMS
+                out.update((school, state) for school in block.entrant_school_ids if school not in lost)
+        else:
+            schools = getattr(group, 'eligible_school_ids', None) or group.entrant_school_ids
+            out.update(dict.fromkeys(schools, IN_PRELIMS))
+    return out
 
 
 def _finish(outcome, school):

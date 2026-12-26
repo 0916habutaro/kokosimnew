@@ -23,7 +23,11 @@ ABILITY_FIELDS = (
     "discipline_strength", "ace_strength", "pitching_depth_strength",
     "bullpen_strength",
 )
+from ..competition_records import ADVANCED, IN_PRELIMS
 from ..tournament_runtime import THIRD_PLACE_SUFFIX
+
+# 本大会に出ていない成績（本大会の出場に数えない）
+PRELIM_FINISHES = frozenset(("予選敗退", IN_PRELIMS))
 
 _MAIN_ROUND = re.compile(r"-MAIN-R(\d+)-M\d+$")
 
@@ -251,10 +255,13 @@ def finish_label(won_last: bool, last_round: int, total_rounds: int,
 
 
 def year_results(rows: list[dict], competitions: dict, total_rounds: dict,
-                 short_name, unfinished=()) -> dict[str, list[dict]]:
+                 short_name, unfinished=(), prelims=None) -> dict[str, list[dict]]:
     """学校ID → その年度の大会ごとの成績。
 
-    ``unfinished`` はまだ終わっていない大会のID（勝ち残りの学校を「〇回戦進出（勝ち残り）」に）。"""
+    ``unfinished`` はまだ終わっていない大会のID（勝ち残りの学校を「〇回戦進出（勝ち残り）」に）。
+    ``prelims`` は大会ID → 本大会の試合をまだしていない学校の状況（``competition_records.prelim_standings``。
+    ない学校は「予選敗退」）。"""
+    prelims = prelims or {}
     by_school: dict[str, dict[str, dict]] = {}
     max_round: dict[str, int] = {}
     for row in rows:
@@ -288,7 +295,8 @@ def year_results(rows: list[dict], competitions: dict, total_rounds: dict,
                     finished=cid not in unfinished,
                 )
             else:
-                label, depth = "予選敗退", 0
+                label = prelims.get(cid, {}).get(school, "予選敗退")
+                depth = 1 if label == ADVANCED else 0
             results.append({
                 "competition_id": cid,
                 "competition_name": short_name(

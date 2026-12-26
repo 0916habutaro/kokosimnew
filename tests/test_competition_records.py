@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from phase2_engine.competition_records import competition_records, season_records
+from phase2_engine.competition_records import (
+    ADVANCED, IN_PRELIMS, competition_records, prelim_standings, season_records,
+)
 from phase2_engine.competition_schedule_runtime import ScheduledRuntimeMatch
 from phase2_engine.historical_match_archive import HistoricalMatchArchive
 from phase2_engine.models import MatchResolution
@@ -50,6 +52,45 @@ def tournament(*, count=32, complete=True, days=None, a_slot=0):
     calendar = {'start_date': min((m.match_date for m in rows.values()), default='2027-03-26'),
                 'end_date': max((m.match_date for m in rows.values()), default='2027-03-30')}
     return main, scheduled, calendar
+
+
+class PrelimStandingTests(unittest.TestCase):
+    """本大会の試合をまだしていない学校の状況（架空の予選で）。"""
+
+    @staticmethod
+    def group(model, schools=(), *, complete=False, output=(), blocks=()):
+        return SimpleNamespace(
+            format_model_id=model, eligible_school_ids=list(schools), is_complete=complete,
+            output_school_ids=lambda: list(output), forest=SimpleNamespace(block_runtimes=list(blocks)))
+
+    @staticmethod
+    def block(schools, lost, *, complete):
+        return SimpleNamespace(entrant_school_ids=list(schools), eliminated_by_round={1: list(lost)},
+                               is_complete=complete)
+
+    def standings(self, *, matches=(), **runtime):
+        return prelim_standings(SimpleNamespace(
+            runtime=SimpleNamespace(**{'main_runtime': None, **runtime}),
+            matches={str(i): SimpleNamespace(status='pending', team1_id=a, team2_id=b)
+                     for i, (a, b) in enumerate(matches)}))
+
+    def test_single_elimination_blocks(self):
+        # 組の途中でも、代表が決まったブロックの学校は本大会進出。相手を待つ学校は予選の途中
+        out = self.standings(qualifier_groups=[self.group('FMT001', blocks=[
+            self.block('AB', 'B', complete=True), self.block('CDEF', 'D', complete=False)])])
+        self.assertEqual({'A': ADVANCED, **dict.fromkeys('CEF', IN_PRELIMS)}, out)
+
+    def test_other_formats_wait_until_the_group_is_decided(self):
+        # 敗者復活などがある方式は、組が終わるまで負けた学校も予選の途中
+        out = self.standings(qualifier_groups=[
+            self.group('FAKE-REPECHAGE', 'ABC'), self.group('FAKE-REPECHAGE', 'DEF', complete=True, output='D')])
+        self.assertEqual({**dict.fromkeys('ABC', IN_PRELIMS), 'D': ADVANCED}, out)
+
+    def test_seed_event_and_main(self):
+        self.assertEqual(dict.fromkeys('AB', IN_PRELIMS), self.standings(entrant_school_ids=['A', 'B']))
+        main = tournament(count=4, complete=False)[0]
+        out = prelim_standings(SimpleNamespace(runtime=main, matches={}))
+        self.assertEqual(dict.fromkeys(main.entrant_school_ids, ADVANCED), out)
 
 
 class CompetitionRecordArchiveTests(unittest.TestCase):

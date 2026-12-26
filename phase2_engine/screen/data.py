@@ -37,7 +37,7 @@ from .match_summary import called_label
 from .match_wording import load_wording
 from ..match_facts import actual_match_date
 from .coach_views import CoachHistory, official_record, tournament_record
-from ..competition_records import competition_records
+from ..competition_records import competition_records, prelim_standings
 from ..competition_snapshots import PREFECTURAL_LEVELS
 from .koshien_records import (
     KINDS as KOSHIEN_KINDS,
@@ -68,6 +68,7 @@ from . import ability_rankings, headlines as headline_rules, player_records, ran
 from .save_views import next_slot_id, recovery_rows, slot_rows
 from .school_names import EditedNames, SchoolNames, prefecture_names
 from .school_views import (
+    PRELIM_FINISHES,
     SchoolAbilities,
     team_totals,
     best_result,
@@ -2630,14 +2631,15 @@ class GameScreenData:
             return self._closed_years[year]
         rows, rounds = self._year_rows(year)
         # 進行中の年度は、終わっていない大会の勝ち残りを「〇回戦進出（勝ち残り）」に
+        # （本大会の前なら「本大会進出」「予選の途中」）にする
         season = _seasons(self.state).get(year)
         unfinished = {
-            cid for cid, scheduled in season.competitions.items()
+            cid: prelim_standings(scheduled) for cid, scheduled in season.competitions.items()
             if not scheduled.is_complete
-        } if season is not None else set()
+        } if season is not None else {}
         results = year_results(
             rows, self.service.repo.competitions, rounds,
-            self.competition_names, unfinished,
+            self.competition_names, unfinished, unfinished,
         )
         self._add_union_results(year, results)
         if year not in _seasons(self.state):
@@ -3174,7 +3176,7 @@ class GameScreenData:
         history: dict = {}  # 大会ID → {学校ID: 出場・優勝の年}
         for each, results in by_year.items():
             for r in results:
-                if r["finish"] == "予選敗退":
+                if r["finish"] in PRELIM_FINISHES:
                     continue
                 entry = history.setdefault(r["competition_id"], {}).setdefault(
                     school_id, {"appear": set(), "champion": set()})
