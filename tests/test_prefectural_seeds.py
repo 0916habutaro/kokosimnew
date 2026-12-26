@@ -270,6 +270,7 @@ class LiveFallbackTests(unittest.TestCase):
             competitions={"CMPS": summer}, prior_autumn_rankings={}, seed_pending=set(),
         )
         fake._seed_prefecture = lambda cid: competitions[cid]["prefecture_code"]
+        fake._exempt_by_invitational = lambda cid: []
         fake._seed_rankings = lambda cid: LiveSeasonDependencyRuntimeState._seed_rankings(fake, cid)
         return fake
 
