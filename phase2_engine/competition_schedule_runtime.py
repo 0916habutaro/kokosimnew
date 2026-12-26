@@ -366,9 +366,11 @@ class ScheduledCompetitionRuntime:
         if stage_code != "MAIN":
             return []
         runtime = self.runtime
+        # シード決め → 予選 → 本大会の大会は、本大会を予選の進行が持つ
+        holder = getattr(runtime, "qualifier_runtime", None) or runtime
         main = (
-            runtime if hasattr(runtime, "remaining_rounds")
-            else getattr(runtime, "main_runtime", None)
+            holder if hasattr(holder, "remaining_rounds")
+            else getattr(holder, "main_runtime", None)
         )
         if main is None or not hasattr(main, "remaining_rounds"):
             return []
