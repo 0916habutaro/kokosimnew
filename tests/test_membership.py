@@ -338,6 +338,42 @@ class LiveSeasonMembersTests(unittest.TestCase):
         self.assertEqual(20, len(live._bench(big).players))
         self.assertEqual(20, len(state.bench_members["SUMMER:SCH-TEST"]))
 
+    def test_withdrawn_players_leave_a_march_tournament_on_april_first(self):
+        from types import SimpleNamespace
+
+        from game_core.live_members import LiveSeasonMembers
+        from game_core.membership import CompetitionMembers
+
+        def person(name, grade, school="SCH-A"):
+            return SimpleNamespace(player_id=name, academic_year=grade, school_id=school)
+
+        spring = [person(f"P{i}", 1 + i % 2) for i in range(10)]
+        # P0・P3 が退部し、新入生 N1・N2 が入る。連合の相手の SCH-B は1人だけで、辞めない
+        april = {"SCH-A": [person(p.player_id, p.academic_year + 1) for p in spring if p.player_id not in ("P0", "P3")]
+                          + [person("N1", 1), person("N2", 1)],
+                 "SCH-B": [person("B1", 3, "SCH-B")]}
+        book = SimpleNamespace(closed_through=2025, can_build=lambda year: True,
+                               players=lambda year, school_id: april[school_id] if year == 2027 else ())
+        plan = SimpleNamespace(year=2027, calendar_rows=[], stage_calendar_rows=[], entries={})
+        live = LiveSeasonMembers(plan, book)
+        live.attach(_State({}))
+
+        def names(members, day):
+            live.state.current_date = day
+            return [p.player_id for p in live._without_withdrawn(members).players]
+
+        march = CompetitionMembers("SPRING", "SCH-A", date(2027, 3, 20), 2026, tuple(spring))
+        self.assertEqual([p.player_id for p in spring], names(march, date(2027, 3, 31)))
+        # 8人しか残らないので、4月からの部員で9人まで補う
+        self.assertEqual(["P1", "P2", "P4", "P5", "P6", "P7", "P8", "P9", "N1"], names(march, date(2027, 4, 1)))
+        # 9人いれば補わない（新入生は途中から加えない）
+        union = CompetitionMembers("UNION", "SCH-A", date(2027, 3, 20), 2026,
+                                   (*spring, person("B1", 2, "SCH-B")))
+        self.assertEqual(["P1", "P2", "P4", "P5", "P6", "P7", "P8", "P9", "B1"], names(union, date(2027, 4, 1)))
+        # 4月以降に始まった大会のメンバーは変えない
+        later = CompetitionMembers("LATER", "SCH-A", date(2027, 4, 10), 2027, tuple(spring))
+        self.assertIs(later, live._without_withdrawn(later))
+
     @staticmethod
     def grades_of(players):
         return sorted(p.academic_year for p in players)
