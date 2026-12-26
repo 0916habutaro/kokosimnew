@@ -20,7 +20,7 @@ RS2026018,P1,stage_calendar,CMP000133,SC2026036,,BRANCH_QUALIFIERの2026年実�
 RS2026019,P1,stage_calendar,CMP000135,SC2026038,,BRANCH_QUALIFIERの2026年実試合日union,P2SRC091,2026-10-08,resolved,公式2026年資料と照合しstage calendar verifiedへ変更,2026広島春地区予選の実試合日3/21・22・28・29・4/5・11を確認しverified登録
 RS2026020,P1,stage_calendar,CMP000137,SC2026040,,BRANCH_QUALIFIERの2026年実試合日union,P2SRC093,2026-10-08,resolved,公式2026年資料と照合しstage calendar verifiedへ変更,2026山口春地区予選4/11・12・17・18・19実試合確認。MAIN4/24〜28除外
 RS2026021,P1,stage_calendar,CMP000147,SC2026045,,BRANCH_QUALIFIERの2026年実試合日union,P2SRC111,2026-10-08,resolved,公式2026年資料と照合しstage calendar verifiedへ変更,2026第158回春季福岡大会北部・南部予選の3/20～24・26～30の10実試合日を確認。3/25雨天中止・MAIN4/2以降は除外
-RS2026022,P0,main_calendar,CMP000003,,,2026明治神宮大会のMAIN個別試合日,P2SRC,2026-10-17,awaiting_publication,公式組み合わせ・日程からgame_date_listを確定,開催期間2026-11-19〜11-24のみ確認済み
+RS2026022,P0,main_calendar,CMP000003,,,2026明治神宮大会のMAIN個別試合日,P2SRC,2026-10-17,resolved,公式組み合わせ・日程からgame_date_listを確定,2026-12-26に報道の日程・結果で確認し、予定日5日（11/19〜22・24）を登録
 RS2026023,P1,access_rule,CMP000095,,ACR000008,選抜出場校の実績数とシミュレーション数の区別,P2SRC148,2026-10-08,resolved,2026実績1校を保持し可変の生成出場校すべてを適切に免除,quota_mode all_matchesを可変人数として評価。Stage13E-3F-3修正
 RS2026024,P1,access_rule,CMP000113,,ACR000012,選抜出場校の実績数とシミュレーション数の区別,P2SRC063,2026-10-08,resolved,2026実績1校を保持し可変の生成出場校すべてを適切に免除,quota_mode all_matchesを可変人数として評価。Stage13E-3F-3修正
 RS2026025,P2,format_research,CMP000140,,,FMT022シード確定後の順位決定試合,,2026-10-08,design_pending,非blockingイベントとして再現する設計方針を確定,3G4で3G3学校マスター空誤認を訂正。徳島沖縄の5試合は全学校ID照合済み。確定4シードと一致した場合のみFMT022を日付接続。複数日groupとGUIは後続

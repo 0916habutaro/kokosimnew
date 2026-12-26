@@ -49,16 +49,6 @@ class Stage13E3F3ResearchQueueTests(unittest.TestCase):
         }
         self.assertTrue(all(row["status"] in allowed for row in tasks))
 
-    def test_future_jingu_research_not_marked_complete(self):
-        tasks = self.read_rows(QUEUE)
-        jingu = [
-            row for row in tasks
-            if row["competition_id"] == "CMP000003"
-        ]
-        self.assertEqual(1, len(jingu))
-        self.assertEqual("awaiting_publication", jingu[0]["status"])
-        self.assertEqual("2026-10-17", jingu[0]["review_not_before"])
-
     def test_access_rules_are_separately_tracked(self):
         tasks = self.read_rows(QUEUE)
         rules = {
