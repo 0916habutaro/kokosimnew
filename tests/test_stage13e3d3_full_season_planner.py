@@ -148,15 +148,15 @@ class Stage13E3D3FullSeasonPlannerTests(
         self,
     ):
         summary = self.plan.summary()
-        # 前年秋の7件・前の年度の選抜の5件・新人戦の1件
+        # 前年秋の7件・前の年度の選抜の6件・新人戦の1件
         self.assertEqual(
-            13,
+            14,
             summary[
                 "external_bootstrap_count"
             ],
         )
         self.assertEqual(
-            13,
+            14,
             summary[
                 "external_bootstrap_pass_count"
             ],

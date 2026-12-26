@@ -174,7 +174,9 @@ class PriorSchoolYearResultsTests(unittest.TestCase):
                     "initial_state_actual",
                     row.resolution_source,
                 )
-                self.assertTrue(row.resolved_school_ids)
+                if row.access_rule_id != "ACR000024":
+                    # 静岡は2026年の選抜に出た学校がない
+                    self.assertTrue(row.resolved_school_ids)
                 self.assertTrue(
                     set(row.resolved_school_ids)
                     <= set(self.plan.prior_invitational_entrant_ids)

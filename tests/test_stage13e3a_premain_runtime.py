@@ -233,6 +233,31 @@ class Stage13E3APreMainRuntimeTests(unittest.TestCase):
         lazy = runtime.resolve_all()
         self.assertEqual(legacy.to_dict(), lazy.to_dict())
 
+    def test_shizuoka_invited_school_skips_only_the_qualifier(self):
+        # 春季静岡：選抜の出場校は県大会予選だけ免除（予選を通った39校＋選抜の出場校）
+        rules = self.repo.access_rules("CMP000111")
+        self.assertEqual(
+            ["national_invitational"], [r["source_event_kind"] for r in rules])
+        qualifier = self.repo.stage_by_code("CMP000111", "BRANCH_QUALIFIER")
+        entrants = sorted(set().union(*(
+            self.repo.group_school_ids(group, self.year)
+            for group in self.repo.groups_by_stage[qualifier["stage_id"]]
+        )))
+        for direct in ([], [entrants[0]]):
+            with self.subTest(direct=len(direct)):
+                run = TournamentEngine(self.repo).prepare_qualifier_main_runtime(
+                    AnnualCompetitionInput(
+                        competition_id="CMP000111",
+                        year=self.year,
+                        entrant_school_ids=entrants,
+                        rng_seed=self.seed,
+                        direct_main_entry_school_ids=direct,
+                    )
+                ).resolve_all()
+                self.assertEqual(39 + len(direct), len(set(run.main_entrant_school_ids)))
+                self.assertLessEqual(set(direct), set(run.main_entrant_school_ids))
+                self.assertFalse(set(direct) & set(run.stage_executions[0].entrant_school_ids))
+
     def test_main_is_not_created_until_all_qualifier_groups_complete(self):
         resolver = StubDetailedResolver()
         engine = TournamentEngine(

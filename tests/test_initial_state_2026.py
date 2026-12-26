@@ -82,8 +82,10 @@ class InitialState2026Tests(unittest.TestCase):
         self.assertEqual(len(entrants), len({r["school_id"] for r in entrants}))
         prefectures = {r["prefecture_code"] for r in entrants}
         for rule in self.rules.values():
+            # 2026年に対象の学校がいないルール（静岡）は除く
             if (rule["source_competition_id_2026"] == "CMP000001"
-                    and rule["source_year_offset"] == "0"):
+                    and rule["source_year_offset"] == "0"
+                    and rule["observed_2026_count"] != "0"):
                 with self.subTest(rule=rule["access_rule_id"]):
                     self.assertIn(rule["destination_prefecture_code"], prefectures)
 
