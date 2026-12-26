@@ -1169,12 +1169,12 @@ class GameScreenData:
 
     @staticmethod
     def _players(season, competition_id: str, school_id: str) -> dict:
-        """その大会の出場メンバー（選手で試合をしているとき）。"""
+        """その大会の出場メンバー（選手で試合をしているとき）。途中で退部した選手も入る。"""
         resolver = getattr(season.engine, "main_match_resolver", None)
         provider = getattr(resolver, "member_provider", None)
         if provider is None:
             return {}
-        members = provider(competition_id, school_id)
+        members = getattr(provider, "registered", provider)(competition_id, school_id)
         return {player.player_id: player for player in members.players}
 
 

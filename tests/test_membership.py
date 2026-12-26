@@ -364,9 +364,9 @@ class LiveSeasonMembersTests(unittest.TestCase):
 
         march = CompetitionMembers("SPRING", "SCH-A", date(2027, 3, 20), 2026, tuple(spring))
         self.assertEqual([p.player_id for p in spring], names(march, date(2027, 3, 31)))
-        # 8人しか残らないので、4月からの部員で9人まで補う
-        self.assertEqual(["P1", "P2", "P4", "P5", "P6", "P7", "P8", "P9", "N1"], names(march, date(2027, 4, 1)))
-        # 9人いれば補わない（新入生は途中から加えない）
+        # 8人しか残らないので、9人になるまで退部した選手も残す（新入生は途中から加えない）
+        self.assertEqual(["P0", "P1", "P2", "P4", "P5", "P6", "P7", "P8", "P9"], names(march, date(2027, 4, 1)))
+        # 連合の相手がいて9人になるなら、退部した選手は2人とも抜ける
         union = CompetitionMembers("UNION", "SCH-A", date(2027, 3, 20), 2026,
                                    (*spring, person("B1", 2, "SCH-B")))
         self.assertEqual(["P1", "P2", "P4", "P5", "P6", "P7", "P8", "P9", "B1"], names(union, date(2027, 4, 1)))

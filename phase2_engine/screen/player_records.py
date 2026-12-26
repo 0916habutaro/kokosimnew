@@ -513,7 +513,17 @@ class RosterLookup:
         return self._cache[key]
 
     def member(self, year: int, school_id: str, player_id: str, competition_id: str = ""):
-        """（選手の学校ID, 学年）。記録の学校の名簿になければ、連合の構成校の名簿から。"""
+        """（選手の学校ID, 学年）。記録の学校の名簿になければ、連合の構成校の名簿から。
+
+        4月に退部した選手が、3月に始まった大会に残って出ることがある（人数が足りないチーム。
+        ``live_members.py``）。その年度の名簿にいなければ、前の年度の名簿から引く。"""
+        found = self._member(year, school_id, player_id, competition_id)
+        if found is None:
+            found = self._member(year - 1, school_id, player_id, competition_id)
+            found = found and (found[0], found[1] + 1)
+        return found
+
+    def _member(self, year: int, school_id: str, player_id: str, competition_id: str):
         found = self.players(year, school_id).get(player_id)
         if found:
             return school_id, found[1]

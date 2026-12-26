@@ -208,6 +208,15 @@ class FeatTests(unittest.TestCase):
                   lambda year, school, player, cid: (school, {2030: 1, 2031: 2}[year]))
         self.assertEqual(2, tally.grades["2031|x"])
 
+    def test_withdrawn_player_is_found_in_the_previous_roster(self):
+        # 4月に退部しても3月に始まった大会に残った選手：前の年度の名簿から学校と学年を引く
+        rosters = {(2029, "S-C"): [{"player_id": "c1", "display_name": "架空 太郎", "academic_year": 2}]}
+        lookup = pr.RosterLookup(closed_roster=lambda year, school: rosters.get((year, school)),
+                                 partners=lambda cid, school: ["S-C"] if school == "S-A" else [])
+        self.assertEqual(("S-C", 3), lookup.member(2030, "S-A", "c1", "CUP"))
+        self.assertEqual(("S-C", 2), lookup.member(2029, "S-A", "c1", "CUP"))
+        self.assertIsNone(lookup.member(2030, "S-A", "unknown", "CUP"))
+
     def test_union_players_count_for_their_own_school(self):
         # 連合チームの記録は代表校（S-A）のIDで残る。構成校（S-C）の選手は S-C に数える
         lookup = pr.RosterLookup(partners=lambda cid, school: ["S-C"] if school == "S-A" else [])
