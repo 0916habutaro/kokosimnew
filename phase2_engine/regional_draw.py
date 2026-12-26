@@ -84,6 +84,23 @@ def apply_host_quotas(rules: Iterable[Mapping[str, str]], host_row: Mapping[str,
     return out
 
 
+# ---- 選抜の出場校の枠 ----
+
+# 都道府県の枠のうち1つを選抜の出場校に渡す決まり（春季四国。regional_feeder_rules.csv の
+# selector）。その県の県大会から出る校数は1つ減る
+ONE_PER_PREFECTURE = "one_per_prefecture"
+
+
+def one_per_prefecture(
+    school_ids: Iterable[str], prefecture_of: Mapping[str, str],
+) -> list[str]:
+    """都道府県ごとに、並びのいちばん前の1校。"""
+    first: dict[str, str] = {}
+    for school_id in school_ids:
+        first.setdefault(prefecture_of.get(school_id, ""), school_id)
+    return list(first.values())
+
+
 # ---- 学校の種類 ----
 
 def entrant_classes(

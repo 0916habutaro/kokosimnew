@@ -12,7 +12,7 @@ from .models import AnnualCompetitionInput, CompetitionRun
 from .randomness import shuffled
 from .repository import DataRepository
 from .paths import resolve_data_file
-from .regional_draw import apply_host_quotas
+from .regional_draw import ONE_PER_PREFECTURE, apply_host_quotas, one_per_prefecture
 from .season_catalog import rules_year
 
 
@@ -569,6 +569,7 @@ class SeasonOrchestrator:
         rows = apply_host_quotas(rows, host_row, year)
         selected: List[str] = []
         selected_set = set()
+        shared = set()
         candidate_by_rule: Dict[str, str] = {}
         resolutions: List[RegionalFeederResolution] = []
 
@@ -580,7 +581,8 @@ class SeasonOrchestrator:
             ids: List[str] = []
             notes = ""
 
-            if source_type == "national_invitational_participants" and selector == "participants_from_region":
+            if (source_type == "national_invitational_participants"
+                    and selector in {"participants_from_region", ONE_PER_PREFECTURE}):
                 region = rule.get("source_region_filter", "")
                 pref_codes = {
                     r["prefecture_code"] for r in self.region_memberships
@@ -589,9 +591,17 @@ class SeasonOrchestrator:
                 }
                 ids = [sid for sid in season.senbatsu_participant_school_ids
                        if self.repo.schools[sid].get("prefecture_code") in pref_codes]
+                if selector == ONE_PER_PREFECTURE:
+                    # 県の枠の1つを選抜の出場校に渡す。出場校のいない県の分は使わない
+                    ids = one_per_prefecture(
+                        ids, {sid: self.repo.schools[sid].get("prefecture_code", "") for sid in ids})
+                    quota = min(quota, len(ids))
+                    shared.update(ids)
                 ids = ids[:quota]
                 notes = "current Senbatsu participant set filtered by regional membership"
             else:
+                quota -= sum(self.repo.schools[sid].get("prefecture_code")
+                             == rule.get("source_prefecture_code") for sid in shared)
                 run = season.competition_runs.get(source)
                 if run and run.outcome:
                     ranking = list(run.outcome.final_ranking_school_ids)
@@ -866,6 +876,7 @@ class SeasonOrchestrator:
                 r.get("source_region_filter", ""): int(r.get("quota") or 0)
                 for r in self.regional_feeder_rules
                 if r.get("source_type") == "national_invitational_participants"
+                and r.get("selector") == "participants_from_region"
                 and r.get("effective_year") == str(year)
             }
             for region, minimum in sorted(feeder_minimums.items()):

@@ -347,13 +347,16 @@ class Stage13E3D2QualificationRegionalTests(
             "CMP000011",
             state.competitions,
         )
+        # 選抜の出場校の枠（この年は出場校なし）と、4県の2校ずつ
         self.assertEqual(
-            4,
-            len(state.regional_feeder_resolutions),
+            [0, 2, 2, 2, 2],
+            [
+                len(row.resolved_school_ids)
+                for row in state.regional_feeder_resolutions
+            ],
         )
         self.assertTrue(all(
             row.status == "PASS"
-            and len(row.resolved_school_ids) == 2
             for row
             in state.regional_feeder_resolutions
         ))

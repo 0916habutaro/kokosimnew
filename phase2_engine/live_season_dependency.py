@@ -19,7 +19,10 @@ from .initial_state import fill_by_lot
 from .paths import resolve_data_file
 from .randomness import shuffled
 from .repository import DataRepository
-from .regional_draw import DrawRule, apply_host_quotas, draw_slots, entrant_classes, host_of
+from .regional_draw import (
+    ONE_PER_PREFECTURE, DrawRule, apply_host_quotas, draw_slots, entrant_classes, host_of,
+    one_per_prefecture,
+)
 from .seed_draw import (
     chooses_after_prelim, choose_seeds, game_seed_rules, merge_rankings, seed_sources,
 )
@@ -1038,17 +1041,34 @@ class LiveSeasonDependencyRuntimeState:
 
     # ---- 選抜に出た学校の春季県大会の免除（game_definition.md §8） ----
 
-    def _invited_from_region(self, rule: Mapping[str, str]) -> list[str]:
-        """選抜の推薦枠（春季九州）で地区大会に出る学校。前の年度の3月の選抜の出場校から。"""
+    def _invited_from_region(
+        self, rule: Mapping[str, str], *, exempt: bool = False,
+    ) -> list[str]:
+        """選抜の推薦枠で春季地区大会に出る学校。前の年度の3月の選抜の出場校から。
+
+        九州は全校、四国は県ごとに1校。四国の1つの県から2校以上が選抜に出たときは、前年秋の
+        県大会の順位が上の学校にする（実際は出場決定戦。ゲームの仮の決まり）。
+        ``exempt`` は、県大会を免除する学校（四国は地区大会に出られない学校も含む）。"""
         prefectures = self._region_prefecture_codes(rule.get("source_region_filter", ""))
-        return [
-            school_id for school_id in self.prior_invitational_entrant_ids
-            if self.repo.schools.get(school_id, {}).get("prefecture_code") in prefectures
-        ][: int(rule.get("quota") or 0)]
+        prefecture_of = {
+            school_id: self.repo.schools.get(school_id, {}).get("prefecture_code", "")
+            for school_id in self.prior_invitational_entrant_ids
+        }
+        ids = [sid for sid, prefecture in prefecture_of.items() if prefecture in prefectures]
+        if rule.get("selector") == ONE_PER_PREFECTURE:
+            def autumn_rank(school_id: str) -> int:
+                ranking = self.prior_autumn_rankings.get(prefecture_of[school_id], ())
+                return ranking.index(school_id) if school_id in ranking else len(ranking)
+
+            ids.sort(key=autumn_rank)
+            if exempt:
+                return ids
+            ids = one_per_prefecture(ids, prefecture_of)
+        return ids[: int(rule.get("quota") or 0)]
 
     def _exempt_by_invitational(self, competition_id: str) -> list[str]:
-        """この春季県大会に出ない学校。地区大会に選抜の推薦枠がある地区（九州）の県大会は、
-        その枠で地区大会に出る学校を免除する。"""
+        """この春季県大会に出ない学校。地区大会に選抜の推薦枠がある地区（九州・四国）の県大会は、
+        選抜に出た学校を免除する。"""
         prefecture = self._seed_prefecture(competition_id)
         for rules in self.regional_feeder_rules.values():
             if not any(rule.get("source_competition_id") == competition_id for rule in rules):
@@ -1056,7 +1076,7 @@ class LiveSeasonDependencyRuntimeState:
             return [
                 school_id
                 for rule in rules if rule.get("source_type") == INVITED_SOURCE
-                for school_id in self._invited_from_region(rule)
+                for school_id in self._invited_from_region(rule, exempt=True)
                 if self.repo.schools[school_id].get("prefecture_code") == prefecture
             ]
         return []
@@ -1312,7 +1332,11 @@ class LiveSeasonDependencyRuntimeState:
         """地区大会の出場校の種類（県大会の順位・開催県・選抜の推薦校）と都道府県。"""
         rankings: dict[str, list[str]] = {}
         invited: set[str] = set()
+        shared: list[str] = []
         for rule in self.regional_feeder_rules.get(competition_id, []):
+            if rule.get("selector") == ONE_PER_PREFECTURE:
+                shared = self._invited_from_region(rule)
+                continue
             if rule.get("source_type") == "national_invitational_participants":
                 invited |= set(self.prior_invitational_entrant_ids)
                 source = self.competitions.get(rule.get("source_competition_id", ""))
@@ -1330,6 +1354,9 @@ class LiveSeasonDependencyRuntimeState:
             school_id: self.repo.schools.get(school_id, {}).get("prefecture_code", "")
             for school_id in entrants
         }
+        # 県の枠の1つで出る選抜の出場校は、県大会の優勝校の次（県2位）として抽選する
+        for school_id in shared:
+            rankings.setdefault(prefecture_of.get(school_id, ""), []).insert(1, school_id)
         classes = entrant_classes(
             entrants, prefecture_of, rankings,
             host=self.regional_hosts.get(competition_id, ""),
@@ -1861,6 +1888,7 @@ class LiveSeasonDependencyRuntimeState:
         list[LiveRegionalFeederDependencyResolution],
         list[LiveRegionalPlayoffDependencyResolution],
     ]:
+        shared: set[str] = set()
         selected: list[str] = []
         selected_set: set[str] = set()
         candidate_by_rule: dict[str, str] = {}
@@ -1894,12 +1922,14 @@ class LiveSeasonDependencyRuntimeState:
             )
             if (
                 prior_year_source
-                and source_type
-                == "national_invitational_participants"
-                and selector
-                == "participants_from_region"
+                and source_type == INVITED_SOURCE
+                and selector in {"participants_from_region", ONE_PER_PREFECTURE}
             ):
                 ids = self._invited_from_region(rule)
+                if selector == ONE_PER_PREFECTURE:
+                    # 選抜の出場校がいない県は、2校とも県大会から出る（全体の校数は変わらない）
+                    shared.update(ids)
+                    quota = len(ids)
                 up_to_quota = True
                 notes = (
                     "prior school year invitational "
@@ -1939,6 +1969,12 @@ class LiveSeasonDependencyRuntimeState:
                     "filtered by regional membership"
                 )
             elif selector == "rank_range":
+                # 県の枠を選抜の出場校に渡した分、県大会から出る校数を減らす（四国）
+                quota -= sum(
+                    self.repo.schools[school_id].get("prefecture_code")
+                    == rule.get("source_prefecture_code")
+                    for school_id in shared
+                )
                 run = scheduled.to_competition_run()
                 if run.outcome is None:
                     notes = "source outcome missing"
