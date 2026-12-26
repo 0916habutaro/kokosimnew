@@ -1819,8 +1819,8 @@ class GameScreenData:
                 row = stored.get(year, {'school_year': year, 'competition_id': cid,
                     'competition_name': '', 'status': '記録なし',
                     'groups': {finish: [] for finish in FINISHES}})
-            # まだ行われていない年度は既定で隠す（切り替えで出す）
-            if row['status'] == '未開催' and not show_upcoming:
+            # まだ行われていない年度は既定で隠す（切り替えで出す）。出場校が決まっていれば出場校の表には出す
+            if row['status'] == '未開催' and not show_upcoming and not row.get('entrants'):
                 hidden_upcoming += 1
                 continue
             # 「2年連続15回目」（出場）と、優勝校の「2年ぶり5回目の優勝」
@@ -2341,6 +2341,8 @@ class GameScreenData:
 
     def records(self, school_year=None) -> dict:
         """年度ごとの甲子園・選抜・神宮の上位校と、都道府県の代表校。"""
+        from ..competition_history import competition_status, result_main
+
         years = self._years()
         year = int(school_year) if school_year else self._current_year()
         if year not in years:
@@ -2356,12 +2358,11 @@ class GameScreenData:
                     (school_id, row)
                 )
         competitions = self.service.repo.competitions
+        season = _seasons(self.state).get(year)
+        invitational = [cid for cid, c in competitions.items()
+                        if c.get("competition_type") == "national_invitational"]
         # 選抜の21世紀枠・神宮枠（選抜の大会ID → 学校ID → 札）
-        basis = {
-            cid: self._basis_labels(year, cid)
-            for cid in by_competition
-            if competitions.get(cid, {}).get("competition_type") == "national_invitational"
-        }
+        basis = {cid: self._basis_labels(year, cid) for cid in invitational}
 
         def entry(school_id, row):
             return {
@@ -2384,10 +2385,9 @@ class GameScreenData:
                 finish: [entry(sid, row) for sid, row in rows if row["finish"] == finish]
                 for finish in FINISH_GROUPS
             }
-            season = _seasons(self.state).get(year)
-            started = bool(rows) or any(
-                cid in season.competitions for cid in cids
-            ) if season is not None else bool(rows)
+            # 出場校が決まっていても、開幕するまでは「開催中」にしない
+            started = bool(rows) or season is not None and any(
+                competition_status(season, cid) != "未開催" for cid in cids)
             nationals.append({
                 "type": ctype, "label": label,
                 "competition_name": rows[0][1]["competition_name"] if rows else label,
@@ -2406,9 +2406,14 @@ class GameScreenData:
         senbatsu = {
             sid: (row["finish"], basis.get(cid, {}).get(sid, ""))
             for cid, items in by_competition.items()
-            if competitions.get(cid, {}).get("competition_type") == "national_invitational"
+            if cid in invitational
             for sid, row in items
         }
+        # 選ばれてまだ試合をしていない学校も、成績を空にして出す
+        for cid in invitational:
+            main = result_main(season.competitions[cid]) if season is not None and cid in season.competitions else None
+            for sid in main.entrant_school_ids if main is not None else ():
+                senbatsu.setdefault(sid, ("", basis[cid].get(sid, "")))
         counts = self._koshien_counts(year)
 
         def koshien_count(school_id: str, kind: str, key: str = "appearances") -> dict:

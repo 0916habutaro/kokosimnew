@@ -167,6 +167,22 @@ class AutumnEntrantTests(unittest.TestCase):
             ranked += sum(name.endswith("位）") for name in names.values())
         self.assertGreater(ranked, 50)
 
+    def test_invitational_entrants_are_listed_before_the_opening(self):
+        # 選ばれたら、開幕前でも年度別記録と複数年度の出場校に全部出す。「開催中」は開幕してから
+        cid = self._by_type("national_invitational")
+        records = self.data.records(2026)
+        senbatsu = next(n for n in records["nationals"] if n["type"] == "national_invitational")
+        self.assertFalse(senbatsu["started"])
+        entrants = {row["school_id"] for row in self.data.bracket(2026, cid)["entrants"]}
+        self.assertEqual(32, len(entrants))
+        self.assertEqual(entrants, {row["school_id"] for row in records["senbatsu"]})
+        self.assertEqual({""}, {row["finish"] for row in records["senbatsu"]})
+        self.assertEqual(3, sum(bool(row["basis_label"]) for row in records["senbatsu"]))
+        rows = self.data.records_entrants({"competition_id": cid})["rows"]
+        self.assertEqual([("未開催", 32)], [(r["status"], len(r["entrants"])) for r in rows])
+        # ベスト8の表には、これまでどおり開催前の年度を出さない
+        self.assertEqual([], self.data.records_best8({"competition_id": cid})["rows"])
+
     def test_invitational_entrants_have_selection_labels(self):
         senbatsu = self._by_type("national_invitational")
         entrants = self.data.bracket(2026, senbatsu)["entrants"]
