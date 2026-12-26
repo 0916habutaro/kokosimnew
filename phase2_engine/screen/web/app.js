@@ -827,7 +827,7 @@ function leaderTable(c) {
     <td class="n strong">${esc(r.value)}</td><td class="muted">${esc(r.note)}${r.rest ? `<small class="rest">ほか同率${r.rest}人</small>` : ""}</td></tr>`).join("");
   return `<div class="panel leader"><h3>${esc(c.label)}${c.qualified ? '<small class="muted">（規定以上）</small>' : ""}</h3>
     ${rows ? `<table class="list zebra leaders"><thead><tr><th>順位</th><th>選手</th><th>学校</th><th>学年</th><th>${esc(c.label)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-      : '<p class="muted">該当する選手はいません</p>'}</div>`;
+      : `<p class="muted">${c.qualified ? "規定に届いた選手はまだいません" : "該当する選手はいません"}</p>`}</div>`;
 }
 
 function featTables(data) {
