@@ -23,6 +23,7 @@ from .roster_size import bench_score, roster_size_model, select_bench
 SUMMER = "summer"
 # ベンチ入りの記録で「その大会の出場メンバー全員」（部員が20人以下）
 ALL_MEMBERS: tuple[str, ...] = ()
+MIN_PLAYERS = 9
 SUMMER_FINAL_TYPE = "national_championship"
 
 
@@ -79,6 +80,8 @@ class LiveSeasonMembers:
         self.members = SchoolMembers(rosters, self._summer_end)
         self.state = None
         self._fixed: dict[tuple[str, str], CompetitionMembers] = {}
+        # 3月に始まった大会の、4月1日からの出場メンバー（退部した選手を除いたもの）
+        self._from_april: dict[tuple[str, str], CompetitionMembers] = {}
         self._unsaved: dict[str, tuple[str, ...]] = {}
         self._summer_ends: dict[str, date] = {}
         self._summer_ends_as_of: tuple | None = None
@@ -222,11 +225,12 @@ class LiveSeasonMembers:
         branch, town = self._areas
         return (lambda sid: branch.get(sid, "")), (lambda sid: town.get(sid, ""))
 
-    def __call__(
-        self,
-        competition_id: str,
-        school_id: str,
-    ) -> CompetitionMembers:
+    def __call__(self, competition_id: str, school_id: str) -> CompetitionMembers:
+        """その大会の、今の出場メンバー。"""
+        return self._without_withdrawn(self.registered(competition_id, school_id))
+
+    def registered(self, competition_id: str, school_id: str) -> CompetitionMembers:
+        """大会が始まったときに決めた出場メンバー（途中で退部した選手も入る。試合の画面の名前を引く）。"""
         key = (competition_id, school_id)
         fixed = self._fixed.get(key)
         if fixed is None:
@@ -248,6 +252,30 @@ class LiveSeasonMembers:
             fixed = self._bench(fixed)
             self._fixed[key] = fixed
         return fixed
+
+    def _without_withdrawn(self, members: CompetitionMembers) -> CompetitionMembers:
+        """3月に始まった大会の4月1日からの出場メンバー：進級のときに退部した選手を除く。
+
+        9人に足りなくなるチームだけは、9人になるまで退部した選手も大会の終わりまで残す
+        （新入生は大会の途中から加えない）。"""
+        rosters, year = self.members.rosters, self.plan.year
+        today = getattr(self.state, "current_date", None)
+        if (rosters is None or members.roster_year >= year
+                or today is None or school_year_of(today) < year):
+            return members
+        key = (members.competition_id, members.school_id)
+        current = self._from_april.get(key)
+        if current is None:
+            if year > rosters.closed_through and not rosters.can_build(year):
+                return members
+            now = {player.player_id for school_id in dict.fromkeys(p.school_id for p in members.players)
+                   for player in rosters.players(year, school_id)}
+            left = [player for player in members.players if player.player_id not in now]
+            short = MIN_PLAYERS - (len(members.players) - len(left))
+            out = {player.player_id for player in left[max(0, short):]}
+            current = self._from_april[key] = replace(
+                members, players=tuple(p for p in members.players if p.player_id not in out))
+        return current
 
     def _bench(self, members: CompetitionMembers) -> CompetitionMembers:
         """ベンチ入り（roster_size_v1 の bench）。最初に必要になった日（その学校の最初の
