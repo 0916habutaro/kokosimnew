@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
+from phase2_engine.screen.data import GameScreenData
 from phase2_engine.screen.player_views import (
     aptitude_rows,
     member_abilities,
@@ -61,6 +63,29 @@ class MemberTests(unittest.TestCase):
             {"average": None, "home_runs": None, "plate_appearances": 0, "era": None, "outs": None},
             member_stats(season_stats(details, "nobody")),
         )
+
+    def test_march_games_belong_to_the_competition_year(self):
+        # 3月に始まった春季大会（2031年度）の3月と4月の試合は、どちらも2031年度の成績
+        def match(match_id, day):
+            return SimpleNamespace(match_id=match_id, match_date=day, status="completed",
+                                   team1_id="S-A", team2_id="S-B")
+
+        rows = {"M1": match("M1", "2031-03-25"), "M2": match("M2", "2031-04-05")}
+        detail = {"batter_stats": [{"player_id": "p1", "at_bats": 4, "hits": 2}]}
+        season = SimpleNamespace(year=2031, union_plans={}, competitions={"SPRING": SimpleNamespace(matches=rows)},
+                                 pending_match_details={f"SPRING:{m}": detail for m in rows})
+        data = GameScreenData.__new__(GameScreenData)
+        data.session = SimpleNamespace(state=season, slot_id="s")
+        data.service = SimpleNamespace(historical_match_index=lambda slot, year: [])
+        data._years = lambda: [2031]
+        self.assertEqual((0, 2), tuple(len(data._school_details("S-A", y)) for y in (2030, 2031)))
+        # 4月になる前（2031年度の名簿がまだない）は、次の学年の行を足す
+        seasons = data._player_seasons("S-A", "p1", {2030: 1})
+        self.assertEqual([(2030, 1, None), (2031, 2, 8)],
+                         [(s["school_year"], s["grade"], s["batting"] and s["batting"]["at_bats"]) for s in seasons])
+        # 試合に出ていない選手と、名簿にいる年度には足さない
+        self.assertEqual([2030], [s["school_year"] for s in data._player_seasons("S-A", "p2", {2030: 1})])
+        self.assertEqual([2031], [s["school_year"] for s in data._player_seasons("S-A", "p1", {2031: 2})])
 
     def test_pitcher_with_plate_appearances_is_also_a_batter(self):
         details = [{

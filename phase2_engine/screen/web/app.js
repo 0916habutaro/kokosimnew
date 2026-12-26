@@ -2772,7 +2772,7 @@ async function renderPlayer(content, target) {
         </div>
         <div>${p.aptitudes.length ? `<div class="panel"><h3>守備位置の適性</h3>${fieldChart(p.aptitudes, p.position)}</div>` : ""}${pitches}</div>
       </div>
-      <div class="panel" style="margin-top:14px"><h3>成績（公式戦）</h3><div style="overflow-x:auto">${batting}${pitching}</div></div>
+      <div class="panel" style="margin-top:14px"><h3>成績（公式戦）<small class="muted">　3月に始まる春季大会は新しい年度に入れます</small></h3><div style="overflow-x:auto">${batting}${pitching}</div></div>
     </div>`;
   $("p-school").addEventListener("click", () => openSchool(target.school));
   if (p.edit) $("p-edit").addEventListener("click", () => editPlayer(p));

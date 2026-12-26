@@ -3482,11 +3482,8 @@ class GameScreenData:
                 }
                 for item in trend
             ],
-            "seasons": [
-                {"school_year": year, "grade": row["academic_year"],
-                 **season_stats(self._school_details(school_id, year), player.player_id)}
-                for year, row in entries
-            ],
+            "seasons": self._player_seasons(
+                school_id, player.player_id, {year: row["academic_year"] for year, row in entries}),
         }
 
     def _player_bands(self) -> list[dict]:
@@ -3548,50 +3545,59 @@ class GameScreenData:
         return injury_row(injury.start.isoformat(), injury.days, injury.severity)
 
     def _school_details(self, school_id: str, year: int) -> list[dict]:
-        """その学校の、その学校年度（4月〜翌3月）の試合の記録（個人成績つき）。"""
-        from ..school_year import school_year_of
+        """その学校の、その年度の大会の試合の記録（個人成績つき）。
 
-        seasons = _seasons(self.state)
+        年度は記録の画面と同じ大会の年度。3月に始まる春季大会は、3月の試合も新しい年度に入れる。"""
+        season = _seasons(self.state).get(year)
+        # 連合チームで出た大会は代表校の枠の試合（この学校の選手も出ている）
+        leads = self._union_leads(school_id, year)
+
+        def ours(cid, team1, team2):
+            return school_id in (team1, team2) or leads.get(cid) in (team1, team2)
+
+        if season is not None:
+            keys = [
+                (cid, row.match_id)
+                for cid, scheduled in season.competitions.items()
+                for row in scheduled.matches.values()
+                if row.status == "completed" and ours(cid, row.team1_id, row.team2_id)
+            ]
+        else:
+            keys = [
+                (row["competition_id"], row["match_id"])
+                for row in self.service.historical_match_index(self.session.slot_id, year)
+                if ours(row["competition_id"], row["team1_id"], row["team2_id"])
+            ]
         details = []
-        for season_year in (year, year + 1):
-            # 連合チームで出た大会は代表校の枠の試合（この学校の選手も出ている）
-            leads = self._union_leads(school_id, season_year)
-
-            def ours(cid, team1, team2):
-                return school_id in (team1, team2) or leads.get(cid) in (team1, team2)
-
-            if season_year in seasons:
-                season = seasons[season_year]
-                rows = [
-                    (cid, row.match_id, row.match_date)
-                    for cid, scheduled in season.competitions.items()
-                    for row in scheduled.matches.values()
-                    if row.status == "completed" and ours(cid, row.team1_id, row.team2_id)
-                ]
-            else:
-                season = None
-                rows = [
-                    (row["competition_id"], row["match_id"], row["match_date"])
-                    for row in self.service.historical_match_index(self.session.slot_id, season_year)
-                    if ours(row["competition_id"], row["team1_id"], row["team2_id"])
-                ]
-            for cid, match_id, day in rows:
-                if not day or school_year_of(date.fromisoformat(day)) != year:
-                    continue
-                detail = (
-                    season.pending_match_details.get(f"{cid}:{match_id}")
-                    if season is not None else None
-                )
-                if detail is None:
-                    try:
-                        detail = self.service.historical_match(
-                            self.session.slot_id, season_year, cid, match_id,
-                        )
-                    except (KeyError, ValueError, OSError):
-                        detail = None
-                if detail:
-                    details.append(detail)
+        for cid, match_id in keys:
+            detail = (
+                season.pending_match_details.get(f"{cid}:{match_id}")
+                if season is not None else None
+            )
+            if detail is None:
+                try:
+                    detail = self.service.historical_match(
+                        self.session.slot_id, year, cid, match_id,
+                    )
+                except (KeyError, ValueError, OSError):
+                    detail = None
+            if detail:
+                details.append(detail)
         return details
+
+    def _player_seasons(self, school_id: str, player_id: str, grades: dict[int, int]) -> list[dict]:
+        """年度ごとの成績。``grades`` は名簿にいる年度 → 学年。
+
+        3月に始まった春季大会は次の年度に入る。4月になる前と、4月に退部した選手は、その年度の
+        名簿にいないので、試合に出ていれば次の学年の行を足す。"""
+        last = max(grades)
+        if grades[last] < 3:
+            grades = {**grades, last + 1: grades[last] + 1}
+        rows = [
+            {"school_year": year, "grade": grade, **season_stats(self._school_details(school_id, year), player_id)}
+            for year, grade in grades.items()
+        ]
+        return [row for row in rows if row["school_year"] <= last or row["batting"] or row["pitching"]]
 
     def _union_leads(self, school_id: str, year: int) -> dict[str, str]:
         """大会 → 連合の代表校（その大会に ``school_id`` が代表校以外の構成校として出たとき）。"""
