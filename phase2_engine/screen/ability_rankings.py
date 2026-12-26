@@ -21,10 +21,19 @@ def load_config(config_root: str | Path) -> dict:
     return data
 
 
+def shared_places(values) -> list[int]:
+    """高い順に並んだ値の順位（同じ値は同じ順位。記録の画面と同じく 1 + 自分より上の数）。"""
+    out, previous = [], None
+    for index, value in enumerate(values, start=1):
+        out.append(out[-1] if out and value == previous else index)
+        previous = value
+    return out
+
+
 def places(values: dict[str, float]) -> dict[str, int]:
-    """キー → 順位（1から。値の高い順、同じ値はキーの順）。"""
+    """キー → 順位（値の高い順。同じ値は同じ順位で、並びはキーの順）。"""
     order = sorted(values, key=lambda key: (-values[key], key))
-    return {key: index for index, key in enumerate(order, start=1)}
+    return dict(zip(order, shared_places(values[key] for key in order)))
 
 
 def team_rows(abilities: dict[str, dict | None], *, sort_key: str = "overall") -> list[dict]:
@@ -36,7 +45,7 @@ def team_rows(abilities: dict[str, dict | None], *, sort_key: str = "overall") -
     shown = {sid: values for sid, values in abilities.items() if values}
     order = places({sid: values[sort_key] for sid, values in shown.items()})
     return [{"school_id": sid, "place": order[sid], "abilities": shown[sid]}
-            for sid in sorted(order, key=order.get)]
+            for sid in order]
 
 
 def reputation_gap(reputation: dict[str, float], overall: dict[str, float],
@@ -84,7 +93,7 @@ def prefecture_strength(overall: dict[str, float], prefecture_of, *, top_n: int)
             "top_overall": top[0][0],
         })
     rows.sort(key=lambda row: (-row["average"], row["prefecture_code"]))
-    for place, row in enumerate(rows, start=1):
+    for place, row in zip(shared_places(row["average"] for row in rows), rows):
         row["place"] = place
     return rows
 
@@ -175,6 +184,6 @@ def player_rows(players: list[dict], *, kind: str | None = None, position: str |
             continue
         out.append({**player, "score": score})
     out.sort(key=lambda row: (-row["score"], row["player_id"]))
-    for place, row in enumerate(out, start=1):
+    for place, row in zip(shared_places(row["score"] for row in out), out):
         row["place"] = place
     return out

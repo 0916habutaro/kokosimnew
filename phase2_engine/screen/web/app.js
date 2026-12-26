@@ -833,18 +833,22 @@ function leaderTable(c) {
 function featTables(data) {
   const yearCell = (r) => `${r.school_year}年度`;
   const matchCell = (r) => r.match_id ? `<span class="link" data-match="${esc(r.match_id)}" data-match-year="${r.season_year}" data-match-cid="${esc(r.competition_id)}">${fmtDate(r.match_date)}</span>${r.opponent_name ? `<small class="muted">対${esc(r.opponent_name)}</small>` : ""}` : "";
-  const feats = data.feats.map((r) => `<tr><td>${yearCell(r)}</td><td>${esc(r.competition_name)}</td>
+  const featRows = (rows) => rows.map((r) => `<tr><td>${yearCell(r)}</td><td>${esc(r.competition_name)}</td>
     <td><span class="badge ${FEAT_CLASS[r.kind]}">${esc(r.label)}</span></td><td>${recordPerson(r)}</td><td>${recordSchool(r)}</td>
     <td>${matchCell(r)}</td><td class="muted">${esc(r.detail)}</td></tr>`).join("");
   const best = (rows, unit) => rows.map((r) => `<tr><td>${yearCell(r)}</td><td>${esc(r.competition_name)}</td><td class="n strong">${r.value}${unit}</td>
-    <td class="holders">${r.holders.map((h) => `<span class="entrant">${recordPerson(h)}${recordSchool(h)}${matchCell({ ...h, competition_id: r.competition_id })}</span>`).join("")}</td></tr>`).join("");
+    <td class="holders">${r.holders.map((h) => `<span class="entrant">${recordPerson(h)}${recordSchool(h)}${matchCell({ ...h, competition_id: r.competition_id })}</span>`).join("")}${r.rest ? `<small class="muted">ほか${r.rest}人</small>` : ""}</td></tr>`).join("");
   const table = (head, body, empty) => body
     ? `<table class="list zebra feats"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`
     : `<p class="muted">${empty}</p>`;
+  const head = ["年度", "大会", "記録", "選手", "学校", "試合", "内容"];
+  const reference = data.feats.filter((r) => r.reference);
   return `<div class="panel"><h3>ノーヒットノーラン・完全試合・サイクル安打</h3>
-      ${table(["年度", "大会", "記録", "選手", "学校", "試合", "内容"], feats, "まだ達成した選手はいません")}</div>
+      ${table(head, featRows(data.feats.filter((r) => !r.reference)), "まだ達成した選手はいません")}</div>
     <div class="panel"><h3>1試合の最多奪三振（大会ごと）</h3>${table(["年度", "大会", "奪三振", "選手"], best(data.strikeouts, ""), "記録がありません")}</div>
-    <div class="panel"><h3>1大会の最多本塁打（大会ごと）</h3>${table(["年度", "大会", "本塁打", "選手"], best(data.home_runs, "本"), "記録がありません")}</div>`;
+    <div class="panel"><h3>1大会の最多本塁打（大会ごと）</h3>${table(["年度", "大会", "本塁打", "選手"], best(data.home_runs, "本"), "記録がありません")}</div>
+    ${reference.length ? `<div class="panel"><details class="feat-references"><summary><b>参考記録：コールドの試合のノーヒットノーラン・完全試合（${reference.length}件）</b></summary>
+      ${table(head, featRows(reference), "")}</details></div>` : ""}`;
 }
 
 async function renderPlayerRecords(content) {
@@ -945,7 +949,7 @@ function rankValue(row, key, kind) {
   return field ? row[part === "K" ? kind : part][field] : row[part];
 }
 
-// 並べた行に順位（同じ値は同じ順位）を付ける
+// 並べた行に順位（同じ値は同じ順位）を付ける。校名・都道府県の順に並べたときは順位を出さない
 function rankedRows(rows, sort, kind) {
   const dir = sort.dir || -1;
   const keyOf = (r) => rankValue(r, sort.key, kind);
@@ -958,6 +962,7 @@ function rankedRows(rows, sort, kind) {
     if (y == null) return -1;
     return (x < y ? -1 : 1) * dir;
   });
+  if (["name", "prefecture"].includes(sort.key)) return sorted.map((r) => ({ ...r, rank: "" }));
   let rank = 0, last;
   return sorted.map((r, i) => {
     const v = keyOf(r);

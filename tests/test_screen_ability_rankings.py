@@ -18,10 +18,12 @@ def team(overall, batting=50.0, pitching=50.0, defense=50.0, running=50.0):
 
 
 class TeamRowTests(unittest.TestCase):
-    def test_overall_order_and_ties_by_school_id(self):
+    def test_overall_order_and_ties_share_the_place(self):
         rows = ar.team_rows({"S3": team(60.0), "S1": team(70.0), "S2": team(60.0)})
         self.assertEqual(["S1", "S2", "S3"], [r["school_id"] for r in rows])
-        self.assertEqual([1, 2, 3], [r["place"] for r in rows])
+        # 同じ値は記録の画面と同じく同じ順位（並びは学校ID順）。次は飛ばす
+        self.assertEqual([1, 2, 2], [r["place"] for r in rows])
+        self.assertEqual({"S1": 1, "S2": 1, "S3": 3}, ar.places({"S1": 70.0, "S2": 70.0, "S3": 60.0}))
 
     def test_sort_by_batting(self):
         rows = ar.team_rows({"S1": team(70.0, batting=40.0), "S2": team(60.0, batting=65.0)},
@@ -71,6 +73,9 @@ class PrefectureStrengthTests(unittest.TestCase):
                                                  rows[0]["top_school_id"], rows[0]["top_overall"]))
         # 2校に満たない県はある学校だけの平均
         self.assertEqual((50.0, 1), (rows[1]["average"], rows[1]["count"]))
+        tied = ar.prefecture_strength({"A1": 60.0, "B1": 60.0, "C1": 50.0},
+                                      {"A1": "90", "B1": "91", "C1": "92"}.get, top_n=1)
+        self.assertEqual([1, 1, 3], [r["place"] for r in tied])
 
 
 BANDS = [{"grade": "S", "min": 90}, {"grade": "A", "min": 80}, {"grade": "G", "min": 1}]
@@ -113,6 +118,8 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(["B"], [r["player_id"] for r in ar.player_rows(players, kind="batter", grade=1)])
         self.assertEqual(["C", "B"], [r["player_id"] for r in ar.player_rows(players, kind="batter")])
         self.assertEqual(["A"], [r["player_id"] for r in ar.player_rows(players, kind="pitcher")])
+        same = [player("A", overall=70.0), player("B", overall=70.0), player("C", overall=65.0)]
+        self.assertEqual([1, 1, 3], [r["place"] for r in ar.player_rows(same)])
 
     def test_featured(self):
         keys = ["contact", "power"]

@@ -571,8 +571,8 @@ svg text { font-family: var(--ui); }
 .lean .track50 i { position: absolute; top: 0; bottom: 0; background: var(--accent); }
 .lean .v { text-align: right; font-family: var(--num); font-weight: 700; }
 .lean .d { color: var(--sub); font-size: 13px; }
-details.coach-references summary { cursor: pointer; }
-details.coach-references[open] summary { margin-bottom: 8px; }
+details.coach-references summary, details.feat-references summary { cursor: pointer; }
+details.coach-references[open] summary, details.feat-references[open] summary { margin-bottom: 8px; }
 .koshien-entries td:first-child { width: 6em; }
 
 /* ---- 記録 ---- */

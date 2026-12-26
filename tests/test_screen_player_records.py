@@ -131,6 +131,10 @@ class FeatTests(unittest.TestCase):
         tally = self.tally(game(pitchers=[short], innings=7))
         self.assertEqual(21, tally.feats[0]["outs"])
         self.assertEqual("0奪三振・7回コールド", pr.feat_detail(tally.feats[0]))
+        # コールドの試合は参考記録。9回（27アウト）以上とサイクル安打は記録
+        self.assertTrue(pr.is_reference(tally.feats[0]))
+        self.assertFalse(pr.is_reference({"kind": pr.PERFECT, "outs": 27}))
+        self.assertFalse(pr.is_reference({"kind": pr.CYCLE, "value": 4}))
         self.assertEqual("9奪三振・延長10回", pr.feat_detail({"kind": pr.NO_HITTER, "value": 9, "outs": 30}))
 
     def test_cycle_needs_single_double_triple_home_run(self):
@@ -316,6 +320,20 @@ class PrefectureFilterTests(unittest.TestCase):
         data.prefectures = {"90": "架空道", "91": "架空県", "92": "架空都"}
         data.service = SimpleNamespace(repo=SimpleNamespace(data_dir=root / "data", schools={}, competitions={}))
         return data
+
+    def test_many_holders_are_cut_and_called_games_are_marked(self):
+        data = self.screen()
+        tally = pr.PlayerTally(year=2030)
+        tally.add("CUP", "M1", game(
+            batters=[batter("S-A", f"h{i}", home_runs=1) for i in range(8)],
+            pitchers=[pitcher("S-A", "a", outs_recorded=15, batters_faced=15, strikeouts=6)], innings=5))
+        data.player_tallies = lambda: {2030: tally}
+        data._roster_lookup = lambda *args, **kwargs: SimpleNamespace(name=lambda year, school, player: player)
+        out = data.records_players({})
+        shown = data.config["player_records"]["holders"]
+        self.assertEqual((shown, 8 - shown), (len(out["home_runs"][0]["holders"]), out["home_runs"][0]["rest"]))
+        self.assertEqual((1, 0), (len(out["strikeouts"][0]["holders"]), out["strikeouts"][0]["rest"]))
+        self.assertEqual([(pr.PERFECT, True)], [(f["kind"], f["reference"]) for f in out["feats"]])
 
     def test_prefectures_are_codes(self):
         out = self.screen().records_players({})
